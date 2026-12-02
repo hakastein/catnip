@@ -15,7 +15,7 @@ MCP-сервер и хуки конкретных агентских сред �
 make go   # gofmt, go vet, go test; сборка без CGO
 ```
 
-CI гоняет то же на Linux, macOS и Windows. Правила кода и тестов — [`AGENTS.md`](AGENTS.md). Изменение поведения
+CI гоняет то же на Linux, macOS и Windows. Изменение поведения
 отражается в справке команды (`catnip <команда> --help`), [README](README.md), [скилле](skills/catnip/SKILL.md) и
 [CHANGELOG](CHANGELOG.md); изменение конфига — ещё и в [скилле настройки](skills/catnip-setup/SKILL.md).
 
