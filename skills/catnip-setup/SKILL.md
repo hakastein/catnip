@@ -88,8 +88,9 @@ generated PHP code, copied code trees outside Composer's dependency directory, o
   `/var/cache/`, `/tests/fixtures/generated/`). Skip creating `.catnipignore` if the project has none.
 - Composer's dependency directory (`vendor/` or `config.vendor-dir` from `composer.json`) is indexed by default as a
   language rule, so `!/vendor/` is not needed.
-- Verify every rule before and after writing `.catnipignore`: pick a symbol and file in each excluded directory and
-  check `catnip def <Symbol>` and `catnip show --outline <file>` — present before, absent after.
+- Verify every rule before and after writing `.catnipignore`: pick a file in each excluded directory and check
+  `catnip show --outline <file>` (works without `composer.json`), and `catnip def <Symbol>` when the project has
+  `composer.json` — present before, absent after.
 
 ## 5. Report
 

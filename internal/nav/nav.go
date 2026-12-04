@@ -99,29 +99,35 @@ func position(s string) (Question, error) {
 	return Question{Path: t.Path, Line: t.Line, Column: t.Column, Hash: t.Hash}, nil
 }
 
-// language binds a file extension to its root discovery and agent-lsp index opener.
+// language binds a file extension to its root discovery, agent-lsp index opener and symbol naming rules.
 type language struct {
-	name     string                              // "Go", "PHP": in errors
-	ext      string                              // ".go", ".php"
-	fileRoot func(dir string) (string, error)    // root for a question with a file
-	nameRoot func(dir string) (string, error)    // root for a name without a position
-	open     func(root string) (provider, error) // opens the language's index for root
+	name      string                                    // "Go", "PHP": in errors
+	ext       string                                    // ".go", ".php"
+	fileRoot  func(dir string) (string, error)          // root for a question with a file
+	nameRoot  func(dir string) (string, error)          // root for a name without a position
+	open      func(root string) (provider, error)       // opens the language's index for root
+	queryName func(name string) string                  // normalizes a name for Symbols
+	matchShow func(want string, s agentlsp.Symbol) bool // matches a show ::<symbol> against an Outline entry
 }
 
 var (
 	goLang = language{
-		name:     "Go",
-		ext:      ".go",
-		fileRoot: goRoot,
-		nameRoot: goRoot,
-		open:     func(root string) (provider, error) { return golang.Open(root, nil) },
+		name:      "Go",
+		ext:       ".go",
+		fileRoot:  goRoot,
+		nameRoot:  goRoot,
+		open:      func(root string) (provider, error) { return golang.Open(root, nil) },
+		queryName: func(name string) string { return name },
+		matchShow: goMatchShow,
 	}
 	phpLang = language{
-		name:     "PHP",
-		ext:      ".php",
-		fileRoot: phpFileRoot,
-		nameRoot: composerRoot,
-		open:     openPHP,
+		name:      "PHP",
+		ext:       ".php",
+		fileRoot:  phpFileRoot,
+		nameRoot:  composerRoot,
+		open:      openPHP,
+		queryName: phpSymbolName,
+		matchShow: phpMatchShow,
 	}
 	languages = []language{goLang, phpLang} // order is the order of answers by name: Go first
 )
@@ -484,11 +490,7 @@ func (n *Navigator) symbols(name string) ([]symbol, error) {
 		if err != nil {
 			return nil, err
 		}
-		q := name
-		if l.name == phpLang.name {
-			q = phpSymbolName(name)
-		}
-		syms, err := ix.Symbols(q)
+		syms, err := ix.Symbols(l.queryName(name))
 		if err != nil {
 			return nil, err
 		}
@@ -500,7 +502,11 @@ func (n *Navigator) symbols(name string) ([]symbol, error) {
 		if len(rootErrs) == 1 {
 			return nil, rootErrs[0]
 		}
-		return nil, fmt.Errorf("no Go or PHP project root in %s or above", n.cwd)
+		names := make([]string, len(languages))
+		for i, l := range languages {
+			names[i] = l.name
+		}
+		return nil, fmt.Errorf("no %s project root in %s or above", strings.Join(names, " or "), n.cwd)
 	}
 	return out, nil
 }
@@ -512,6 +518,27 @@ func phpSymbolName(name string) string {
 		return cls + "::" + strings.TrimPrefix(member, "$")
 	}
 	return name
+}
+
+func goMatchShow(want string, s agentlsp.Symbol) bool {
+	return want == s.Name || s.Container != "" && want == s.Container+"."+s.Name
+}
+
+// phpMatchShow matches a PHP show symbol (add, Cart::add, Cart::$items, Cart::items) against s, following PHP case
+// rules: classes, functions and methods are case-insensitive; constants and properties are case-sensitive.
+func phpMatchShow(want string, s agentlsp.Symbol) bool {
+	cls, member, hasClass := strings.Cut(want, "::")
+	caseSensitive := s.Kind == agentlsp.KindConst || s.Kind == agentlsp.KindClassConst || s.Kind == agentlsp.KindProperty
+	sameName := func(a, b string) bool {
+		if caseSensitive {
+			return a == b
+		}
+		return strings.EqualFold(a, b)
+	}
+	if hasClass {
+		return s.Container != "" && strings.EqualFold(cls, s.Container) && sameName(strings.TrimPrefix(member, "$"), s.Name)
+	}
+	return sameName(want, s.Name)
 }
 
 // at is the position of the question's expression and the provider of its file.
@@ -556,16 +583,12 @@ func (n *Navigator) Show(t view.Target, outline bool) ([]view.Target, error) {
 	if err != nil {
 		return nil, err
 	}
-	sep, want := ".", t.Symbol
-	if l.name == phpLang.name {
-		sep, want = "::", phpSymbolName(t.Symbol)
-	}
 	var ts []view.Target
 	for _, s := range syms {
 		switch {
 		case outline && (len(ts) == 0 || ts[len(ts)-1].From != s.Line): // names declared on one line share it
 			ts = append(ts, view.Target{Path: t.Path, From: s.Line, To: s.Line})
-		case !outline && (want == s.Name || s.Container != "" && want == s.Container+sep+s.Name):
+		case !outline && l.matchShow(t.Symbol, s):
 			from, to := declLines(s.Declaration, true)
 			ts = append(ts, view.Target{Path: t.Path, From: from, To: to})
 		}
@@ -661,12 +684,13 @@ func goRoot(dir string) (string, error) {
 	return mod, nil
 }
 
-// phpFileRoot is the PHP root of a file in dir: the nearest composer.json above dir, or else the nearest .git,
-// skipping any candidate inside the Composer vendor directory of a project above it.
+// phpFileRoot is the PHP root of a file in dir: the nearest composer.json up to the top of its git repository,
+// or else that repository top, skipping candidates inside the Composer vendor directory of a project above them.
 func phpFileRoot(dir string) (string, error) { return phpRoot(dir, true) }
 
-// composerRoot is the nearest composer.json above dir, skipping any inside the Composer vendor directory of a
-// project above it. Name queries without a file require composer.json, since .git does not identify PHP.
+// composerRoot is the nearest composer.json above dir without crossing the top of its git repository, skipping any
+// inside the Composer vendor directory of a project above it. Name queries without a file require composer.json,
+// since .git does not identify PHP.
 func composerRoot(dir string) (string, error) { return phpRoot(dir, false) }
 
 func phpRoot(dir string, allowGit bool) (string, error) {
@@ -675,7 +699,7 @@ func phpRoot(dir string, allowGit bool) (string, error) {
 	for d := dir; ; d = filepath.Dir(d) {
 		dirs = append(dirs, d)
 		hasComposer = append(hasComposer, exists(filepath.Join(d, "composer.json")))
-		hasGit = append(hasGit, exists(filepath.Join(d, ".git")))
+		hasGit = append(hasGit, gitRepoAt(d))
 		if filepath.Dir(d) == d {
 			break
 		}
@@ -696,37 +720,105 @@ func phpRoot(dir string, allowGit bool) (string, error) {
 		return false, nil
 	}
 	for i, d := range dirs {
-		if !hasComposer[i] {
+		if !hasComposer[i] && !hasGit[i] {
 			continue
 		}
 		skip, err := inHigherVendor(i)
 		if err != nil {
 			return "", err
 		}
-		if !skip {
+		if skip {
+			continue
+		}
+		if hasComposer[i] {
 			return d, nil
 		}
+		if allowGit {
+			return d, nil
+		}
+		return "", noRootError{fmt.Sprintf("no composer.json in %s or above", dir)}
 	}
 	if allowGit {
-		for i, d := range dirs {
-			if !hasGit[i] {
-				continue
-			}
-			skip, err := inHigherVendor(i)
-			if err != nil {
-				return "", err
-			}
-			if !skip {
-				return d, nil
-			}
-		}
 		return "", noRootError{fmt.Sprintf("no composer.json or .git in %s or above", dir)}
 	}
 	return "", noRootError{fmt.Sprintf("no composer.json in %s or above", dir)}
 }
 
+// gitRepoAt reports whether dir holds a real git repository: a .git directory with HEAD, objects/ and refs/ (or
+// reftable/), or a regular .git file whose gitdir: points to a valid git directory (HEAD in gitdir, objects/ and
+// refs/ or reftable/ in commondir). An empty .git directory or invalid .git file is not a repository.
+func gitRepoAt(dir string) bool {
+	dotGit := filepath.Join(dir, ".git")
+	info, err := os.Stat(dotGit)
+	if err != nil {
+		return false
+	}
+	if info.IsDir() {
+		return isGitDir(dotGit, dotGit)
+	}
+	if !info.Mode().IsRegular() {
+		return false
+	}
+	data, err := os.ReadFile(dotGit)
+	if err != nil {
+		return false
+	}
+	line, _, _ := strings.Cut(string(data), "\n")
+	line = strings.TrimRight(line, "\r")
+	raw, ok := strings.CutPrefix(line, "gitdir:")
+	raw = strings.TrimLeft(raw, " \t")
+	if !ok || raw == "" {
+		return false
+	}
+	gitDir := filepath.FromSlash(raw)
+	if !filepath.IsAbs(gitDir) {
+		gitDir = filepath.Join(dir, gitDir)
+	}
+	gitDir = filepath.Clean(gitDir)
+	if !isDir(gitDir) {
+		return false
+	}
+	commonDir, ok := resolveCommonDir(gitDir)
+	if !ok {
+		return false
+	}
+	return isGitDir(gitDir, commonDir)
+}
+
+func isGitDir(gitDir, commonDir string) bool {
+	return exists(filepath.Join(gitDir, "HEAD")) &&
+		isDir(filepath.Join(commonDir, "objects")) &&
+		(isDir(filepath.Join(commonDir, "refs")) || isDir(filepath.Join(commonDir, "reftable")))
+}
+
+func isDir(p string) bool {
+	info, err := os.Stat(p)
+	return err == nil && info.IsDir()
+}
+
+func resolveCommonDir(gitDir string) (string, bool) {
+	data, err := os.ReadFile(filepath.Join(gitDir, "commondir"))
+	if errors.Is(err, fs.ErrNotExist) {
+		return gitDir, true
+	}
+	if err != nil {
+		return "", false
+	}
+	rel, _, _ := strings.Cut(string(data), "\n")
+	rel = strings.TrimRight(rel, "\r")
+	if rel == "" {
+		return gitDir, true
+	}
+	cd := filepath.FromSlash(rel)
+	if !filepath.IsAbs(cd) {
+		cd = filepath.Join(gitDir, cd)
+	}
+	return filepath.Clean(cd), true
+}
+
 // composerVendorDir reads config.vendor-dir from root/composer.json. Without composer.json it defaults to "vendor";
-// an absolute path or one outside root disables the rule ("").
+// an empty JSON array "config": [] counts as an empty config ("vendor"); an absolute path or one outside root
+// disables the rule ("").
 func composerVendorDir(root string) (string, error) {
 	p := filepath.Join(root, "composer.json")
 	data, err := os.ReadFile(p)
@@ -745,6 +837,11 @@ func composerVendorDir(root string) (string, error) {
 	}
 	rawCfg, ok := doc["config"]
 	if !ok {
+		return "vendor", nil
+	}
+	trimmedCfg := bytes.TrimSpace(rawCfg)
+	if len(trimmedCfg) >= 2 && trimmedCfg[0] == '[' && trimmedCfg[len(trimmedCfg)-1] == ']' &&
+		len(bytes.TrimSpace(trimmedCfg[1:len(trimmedCfg)-1])) == 0 {
 		return "vendor", nil
 	}
 	var cfg map[string]json.RawMessage

@@ -29,20 +29,11 @@ chmod +x ~/.local/bin/catnip
 
 На macOS скачанный бинарник не подписан: `xattr -d com.apple.quarantine catnip` снимает карантин.
 
-Из исходников (Go из `go.mod`; `go.mod` держит обе строки `replace` из `agent-lsp` для форков `php-parser` и `go-git`, поэтому собирайте из корня репозитория с этим `go.mod`):
+Из исходников (Go из `go.mod`, собирайте из корня репозитория — `go.mod` держит нужные `replace`):
 
 ```bash
 make build                                   # bin/catnip, статический, без CGO
 install -m 755 bin/catnip ~/.local/bin/catnip
-```
-
-Строки `replace` в `go.mod`, нужные при сборке из исходников (и при встраивании `agent-lsp` в другой модуль):
-
-```
-replace (
-	github.com/VKCOM/php-parser => github.com/hakastein/php-parser v0.8.3-0.20261203163711-18a1b3420854
-	github.com/go-git/go-git/v6 => github.com/hakastein/go-git/v6 v6.0.0-20261204120950-4eab87ae5321
-)
 ```
 
 Скиллы `skills/catnip` и `skills/catnip-setup` копируются в каталог скиллов агента; по `catnip-setup` агент пишет

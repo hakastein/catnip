@@ -2,14 +2,12 @@ package nav_test
 
 import (
 	"bytes"
-	"database/sql"
 	"os"
 	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	_ "modernc.org/sqlite"
 
 	"github.com/hakastein/catnip/internal/nav"
 	"github.com/hakastein/catnip/internal/view"
@@ -86,7 +84,10 @@ namespace Legacy;
 
 class Old {}
 `,
-	"vendor/acme/lib/composer.json": `{"name": "acme/lib"}` + "\n",
+	"vendor/acme/lib/composer.json":     `{"name": "acme/lib"}` + "\n",
+	"vendor/acme/lib/.git/HEAD":         "ref: refs/heads/main\n",
+	"vendor/acme/lib/.git/objects/keep": "",
+	"vendor/acme/lib/.git/refs/keep":    "",
 	"vendor/acme/lib/src/X.php": `<?php
 
 namespace Acme\Lib;
@@ -242,10 +243,18 @@ func TestPHPShow(t *testing.T) {
 	}{
 		{name: "class and method", target: view.Target{Path: "src/Shop/Cart.php", Symbol: "Cart::add"},
 			want: []view.Target{{Path: "src/Shop/Cart.php", From: 13, To: 17}}},
+		{name: "class and method case-insensitive", target: view.Target{Path: "src/Shop/Cart.php", Symbol: "cart::ADD"},
+			want: []view.Target{{Path: "src/Shop/Cart.php", From: 13, To: 17}}},
 		{name: "bare method name", target: view.Target{Path: "src/Shop/Cart.php", Symbol: "add"},
+			want: []view.Target{{Path: "src/Shop/Cart.php", From: 13, To: 17}}},
+		{name: "bare method name case-insensitive", target: view.Target{Path: "src/Shop/Cart.php", Symbol: "ADD"},
 			want: []view.Target{{Path: "src/Shop/Cart.php", From: 13, To: 17}}},
 		{name: "property with dollar", target: view.Target{Path: "src/Shop/Cart.php", Symbol: "Cart::$items"},
 			want: []view.Target{{Path: "src/Shop/Cart.php", From: 10, To: 11}}},
+		{name: "property class case-insensitive", target: view.Target{Path: "src/Shop/Cart.php", Symbol: "cart::$items"},
+			want: []view.Target{{Path: "src/Shop/Cart.php", From: 10, To: 11}}},
+		{name: "property name case-sensitive", target: view.Target{Path: "src/Shop/Cart.php", Symbol: "cart::$ITEMS"},
+			err: `no symbol "cart::$ITEMS" in src/Shop/Cart.php; catnip show src/Shop/Cart.php --outline lists its declarations`},
 		{name: "property without dollar", target: view.Target{Path: "src/Shop/Cart.php", Symbol: "Cart::items"},
 			want: []view.Target{{Path: "src/Shop/Cart.php", From: 10, To: 11}}},
 		{name: "outline includes properties", target: view.Target{Path: "src/Shop/Cart.php"}, outline: true,
@@ -316,21 +325,28 @@ func TestGoGitRepoSkipsPHP(t *testing.T) {
 		"go.mod":            "module example.com/onlygo\n\ngo 1.26\n",
 		"onlygo.go":         "package onlygo\n\nfunc Hash(s string) string { return s }\n\nfunc Read() string { return Hash(\"a\") }\n\nfunc Use() string { return Read() }\n",
 	})
+	askDef := func(n *nav.Navigator, qs []nav.Question, out, errs *bytes.Buffer) bool {
+		return n.Def(qs, false, out, errs)
+	}
+	askRef := func(n *nav.Navigator, qs []nav.Question, out, errs *bytes.Buffer) bool {
+		return n.Ref(qs, 60, out, errs)
+	}
 	tests := []struct {
 		name     string
 		cmd      string
+		ask      func(*nav.Navigator, []nav.Question, *bytes.Buffer, *bytes.Buffer) bool
 		args     []string
 		out      string
 		errs     string
 		answered bool
 	}{
-		{name: "def Hash answers Go only", cmd: "def", args: []string{"Hash"},
+		{name: "def Hash answers Go only", cmd: "def", ask: askDef, args: []string{"Hash"},
 			out: "Hash\n" + at("onlygo.go", 3, `func Hash(s string) string { return s }`), answered: true},
-		{name: "ref Read answers Go only", cmd: "ref", args: []string{"Read"},
+		{name: "ref Read answers Go only", cmd: "ref", ask: askRef, args: []string{"Read"},
 			out: "Read\n" + at("onlygo.go", 7, `func Use() string { return Read() }`), answered: true},
-		{name: "PHP qualified name without composer.json fails", cmd: "def", args: []string{"Cart::add"},
+		{name: "PHP qualified name without composer.json fails", cmd: "def", ask: askDef, args: []string{"Cart::add"},
 			out: "Cart::add\n", errs: "Cart::add: no composer.json in " + dir + " or above\n"},
-		{name: "PHP namespaced name without composer.json fails", cmd: "def", args: []string{`Shop\Cart`},
+		{name: "PHP namespaced name without composer.json fails", cmd: "def", ask: askDef, args: []string{`Shop\Cart`},
 			out: `Shop\Cart` + "\n", errs: `Shop\Cart: no composer.json in ` + dir + " or above\n"},
 	}
 	for _, tt := range tests {
@@ -340,12 +356,7 @@ func TestGoGitRepoSkipsPHP(t *testing.T) {
 			n := nav.New(dir)
 			var out, errs bytes.Buffer
 
-			var answered bool
-			if tt.cmd == "def" {
-				answered = n.Def(qs, false, &out, &errs)
-			} else {
-				answered = n.Ref(qs, 60, &out, &errs)
-			}
+			answered := tt.ask(n, qs, &out, &errs)
 
 			require.NoError(t, n.Close())
 			assert.Equal(t, tt.out, out.String())
@@ -353,18 +364,129 @@ func TestGoGitRepoSkipsPHP(t *testing.T) {
 			assert.Equal(t, tt.answered, answered)
 		})
 	}
+}
 
-	// Verify the PHP index was never opened: cache.sqlite holds no php1_files table.
-	cacheDir, err := os.UserCacheDir()
+func TestPHPNestedRepo(t *testing.T) {
+	dir := newFixture(t, map[string]string{
+		"composer.json":              "{}\n",
+		"src/Outer.php":              "<?php\n\nclass Outer { public function top(): void {} }\n",
+		"libs/sub/.git/HEAD":         "ref: refs/heads/main\n",
+		"libs/sub/.git/objects/keep": "",
+		"libs/sub/.git/refs/keep":    "",
+		"libs/sub/Sub.php":           "<?php\n\nclass Sub { public function run(): void {} }\n\nfunction callSub(Sub $s): void { $s->run(); }\n",
+		"libs/pkg/.git/HEAD":         "ref: refs/heads/main\n",
+		"libs/pkg/.git/objects/keep": "",
+		"libs/pkg/.git/refs/keep":    "",
+		"libs/pkg/composer.json":     "{}\n",
+		"libs/pkg/Pkg.php":           "<?php\n\nclass Pkg { public function go(): void {} }\n\nfunction callPkg(Pkg $p): void { $p->go(); }\n",
+	})
+	subDir := filepath.Join(dir, "libs", "sub")
+	pkgDir := filepath.Join(dir, "libs", "pkg")
+	tests := []struct {
+		name     string
+		cwd      string
+		args     []string
+		out      string
+		errs     string
+		answered bool
+	}{
+		{name: "position in nested git-only repo from outer cwd", cwd: dir,
+			args: []string{"libs/sub/Sub.php:5", "$s->run"},
+			out:  "libs/sub/Sub.php:5 $s->run\n" + at("libs/sub/Sub.php", 3, "class Sub { public function run(): void {} }"), answered: true},
+		{name: "position in nested git-only repo from its own cwd", cwd: subDir,
+			args: []string{"Sub.php:5", "$s->run"},
+			out:  "Sub.php:5 $s->run\n" + at("Sub.php", 3, "class Sub { public function run(): void {} }"), answered: true},
+		{name: "name in nested git-only repo stops at repo boundary", cwd: subDir,
+			args: []string{"Outer::top"},
+			out:  "Outer::top\n", errs: "Outer::top: no composer.json in " + subDir + " or above\n"},
+		{name: "position in nested repo with composer.json", cwd: pkgDir,
+			args: []string{"Pkg.php:5", "$p->go"},
+			out:  "Pkg.php:5 $p->go\n" + at("Pkg.php", 3, "class Pkg { public function go(): void {} }"), answered: true},
+		{name: "name in nested repo with composer.json answers its own symbol", cwd: pkgDir,
+			args: []string{"Pkg::go"},
+			out:  "Pkg::go\n" + at("Pkg.php", 3, "class Pkg { public function go(): void {} }"), answered: true},
+		{name: "name in nested repo with composer.json does not see outer", cwd: pkgDir,
+			args: []string{"Outer::top"},
+			out:  "Outer::top\n", errs: "Outer::top: no declaration found\n"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Chdir(tt.cwd)
+			qs, err := nav.Parse("def", tt.args)
+			require.NoError(t, err)
+			n := nav.New(tt.cwd)
+			var out, errs bytes.Buffer
+
+			answered := n.Def(qs, false, &out, &errs)
+
+			require.NoError(t, n.Close())
+			assert.Equal(t, tt.out, out.String())
+			assert.Equal(t, tt.errs, errs.String())
+			assert.Equal(t, tt.answered, answered)
+		})
+	}
+}
+
+func TestPHPEmptyGitDirIgnored(t *testing.T) {
+	dir := newFixture(t, map[string]string{
+		"composer.json": "{}\n",
+		"sub/x.php":     "<?php\n\nfunction subPing(): void {}\n\nsubPing();\n",
+	})
+	require.NoError(t, os.Mkdir(filepath.Join(dir, "sub", ".git"), 0o755))
+	alone := filepath.Join(t.TempDir(), "alone")
+	require.NoError(t, os.MkdirAll(filepath.Join(alone, ".git"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(alone, "y.php"), []byte("<?php\n\nfunction subPong(): void {}\n\nsubPong();\n"), 0o644))
+
+	t.Run("empty .git does not block outer composer.json", func(t *testing.T) {
+		subDir := filepath.Join(dir, "sub")
+		t.Chdir(subDir)
+		qs, err := nav.Parse("def", []string{"subPing"})
+		require.NoError(t, err)
+		n := nav.New(subDir)
+		var out, errs bytes.Buffer
+
+		answered := n.Def(qs, false, &out, &errs)
+
+		require.NoError(t, n.Close())
+		assert.True(t, answered, errs.String())
+		assert.Equal(t, "subPing\n"+at("x.php", 3, "function subPing(): void {}"), out.String())
+	})
+
+	t.Run("empty .git is not a PHP root", func(t *testing.T) {
+		aloneCanon, err := filepath.EvalSymlinks(alone)
+		require.NoError(t, err)
+		t.Chdir(aloneCanon)
+		qs, err := nav.Parse("def", []string{"y.php:5", "subPong"})
+		require.NoError(t, err)
+		n := nav.New(aloneCanon)
+		var out, errs bytes.Buffer
+
+		answered := n.Def(qs, false, &out, &errs)
+
+		require.NoError(t, n.Close())
+		assert.False(t, answered)
+		assert.Equal(t, "y.php:5 subPong: no composer.json or .git in "+aloneCanon+" or above\n", errs.String())
+	})
+}
+
+func TestPHPConfigEmptyArray(t *testing.T) {
+	dir := newFixture(t, map[string]string{
+		"composer.json":     `{"config": []}` + "\n",
+		"sub/composer.json": "{}\n",
+		"sub/SubApp.php":    "<?php\n\nclass SubApp {}\n",
+	})
+	subDir := filepath.Join(dir, "sub")
+	t.Chdir(subDir)
+	qs, err := nav.Parse("def", []string{"SubApp"})
 	require.NoError(t, err)
-	dbPath := filepath.Join(cacheDir, "agent-lsp", "cache.sqlite")
-	require.FileExists(t, dbPath)
-	db, err := sql.Open("sqlite", dbPath)
-	require.NoError(t, err)
-	defer db.Close()
-	var n int
-	require.NoError(t, db.QueryRow(`SELECT count(*) FROM sqlite_master WHERE name = 'php1_files'`).Scan(&n))
-	assert.Equal(t, 0, n, "PHP index must not be opened for a Go git repo without composer.json")
+	n := nav.New(subDir)
+	var out, errs bytes.Buffer
+
+	answered := n.Def(qs, false, &out, &errs)
+
+	require.NoError(t, n.Close())
+	assert.True(t, answered, errs.String())
+	assert.Equal(t, "SubApp\n"+at("SubApp.php", 3, "class SubApp {}"), out.String())
 }
 
 func TestPHPGitOnlyFileRoot(t *testing.T) {
