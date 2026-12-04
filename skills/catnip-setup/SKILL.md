@@ -1,6 +1,6 @@
 ---
 name: catnip-setup
-description: "Use when setting up catnip for a project: its .catnip.json, fixers and checks."
+description: "Use when setting up catnip for a project: its .catnip.json, fixers, checks and .catnipignore."
 ---
 
 # Setting up catnip in a project
@@ -79,8 +79,22 @@ Then, for every glob:
 Done when every command printed `passed` on a real file, every check printed `failed` on the probe, and
 `git status --short` differs from the saved one only by `.catnip.json`.
 
-## 4. Report
+## 4. PHP navigation ignore (`.catnipignore`)
+
+For a PHP project, inspect the repository for directories that would pollute PHP navigation (`def`, `ref`, `show`):
+generated PHP code, copied code trees outside Composer's dependency directory, or large PHP test fixtures.
+
+- Write only those project-specific exclusions into `.catnipignore` at the PHP root (gitignore syntax, e.g.
+  `/var/cache/`, `/tests/fixtures/generated/`). Skip creating `.catnipignore` if the project has none.
+- Composer's dependency directory (`vendor/` or `config.vendor-dir` from `composer.json`) is indexed by default as a
+  language rule, so `!/vendor/` is not needed.
+- Verify every rule before and after writing `.catnipignore`: pick a symbol and file in each excluded directory and
+  check `catnip def <Symbol>` and `catnip show --outline <file>` — present before, absent after.
+
+## 5. Report
 
 To the user: a table "glob → name → command → source", the global config's rules, what was left out and why,
-suggestions for languages without tools. Whether to commit `.catnip.json` is the user's call; an uncommitted config
-in the main working tree also applies in its git worktrees.
+suggestions for languages without tools, and for PHP projects the `.catnipignore` rules added (noting that Composer's
+dependency directory is already indexed and `!/vendor/` is not needed). Whether to commit `.catnip.json` and
+`.catnipignore` is the user's call; an uncommitted `.catnip.json` in the main working tree also applies in its git
+worktrees.
