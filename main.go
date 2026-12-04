@@ -52,10 +52,11 @@ const usage = `catnip shows and edits files from the shell; commands chain with 
 
 catnip show [--rev <rev>] [--outline] <path>[:<from>-<to> | :<line>[:<column> | #<hash>] | ::<symbol>]...
   print the file, its lines <from> to <to>, line <line> with 5 lines on each side, or the
-  Go declaration <symbol> (Func, Type, Type.Method) from its doc comment to its end;
-  --outline prints the line of each declaration of a Go file; --rev prints the file as it
-  was in a git revision; several targets print one block each; by default each line comes
-  after its address <line>#<hash>, which catnip edit takes
+  Go or PHP declaration <symbol> (Go: Func, Type, Type.Method; PHP: add, Cart::add,
+  Cart::$items) from its doc comment to its end; --outline prints the line of each
+  declaration of a Go or PHP file; --rev prints the file as it was in a git revision;
+  several targets print one block each; by default each line comes after its address
+  <line>#<hash>, which catnip edit takes
 
 catnip edit [--skip-checks] <path> <edit>...
   apply the edits to the file: all of them, or none if any does not match; every edit
@@ -65,15 +66,17 @@ catnip write [--skip-checks] <path> < content
   replace the file with stdin, creating it if missing
 
 catnip def [--body] <path>:<line>[:<column> | #<hash>] <expression>... | <name>...
-  print where the Go symbol at the last word of the expression from the line is declared,
-  or the one named <name> (Func, Type.Method, pkg.Func): its doc comment and signature,
-  with --body the whole declaration, each line after its address; one block per question;
-  exit 1 when a question has no answer
+  print where the Go or PHP symbol at the last word of the expression from the line is
+  declared, or the one named <name> (Go: Func, Type.Method, pkg.Func; PHP: Cart::add,
+  'Shop\Cart', 'Cart::$items'): its doc comment and signature, with --body the whole
+  declaration, each line after its address; one block per question; exit 1 when a
+  question has no answer
 
 catnip ref [--limit <n>] <path>:<line>[:<column> | #<hash>] <expression>... | <name>...
-  print the uses of the Go symbol at the last word of the expression from the line, or of
-  the one named <name>, and the types and methods that implement it, by file, each line
-  after its address; one block per question; exit 1 when a question has no answer
+  print the uses of the Go or PHP symbol at the last word of the expression from the line,
+  or of the one named <name>, and the types, classes and methods that implement or override
+  it, by file, each line after its address; one block per question; exit 1 when a question
+  has no answer
 
 catnip rename [--show-fix-diff] <path>:<line>[:<column> | #<hash>] <expression> <new name>
   rename the Go symbol at the last word of the expression from the line in every file of
@@ -90,8 +93,8 @@ catnip <command> --help prints all flags of the command.
 ` + exitCodes
 
 const showHelp = `catnip show prints a file, a range of its lines, the lines around a position or the
-declarations of a Go symbol. Without flags each line comes after its address <line>#<hash>, which
-catnip edit takes.
+declarations of a Go or PHP symbol. Without flags each line comes after its address <line>#<hash>,
+which catnip edit takes.
 
 usage: catnip show [flags] <path>[:<from>-<to> | :<line>[:<column> | #<hash>] | ::<symbol>]...
   <path>                    the whole file
@@ -99,16 +102,17 @@ usage: catnip show [flags] <path>[:<from>-<to> | :<line>[:<column> | #<hash>] | 
                             its last line and warns on stderr
   <path>:<line>[:<column>]  line <line> with 5 lines on each side
   <path>:<line>#<hash>      the same by the address of the line; it must not have changed
-  <path>::<symbol>          each Go declaration named <symbol> in the file (Func, Type,
-                            Type.Method, Type.Field) from its doc comment to its end;
+  <path>::<symbol>          each Go or PHP declaration named <symbol> in the file (Go: Func,
+                            Type, Type.Method, Type.Field; PHP: add, Cart::add, Cart::$items,
+                            e.g. src/Cart.php::Cart::add) from its doc comment to its end;
                             declarations are separated by an empty line
 Several targets print one after another, each block after a line with the target as given,
 blocks separated by an empty line; a target that does not print gives its reason on stderr.
 
 flags:
   -C N           lines on each side of a position instead of 5
-  --outline      the line of each declaration of a Go file: functions, methods, types,
-                 fields, variables and constants
+  --outline      the line of each declaration of a Go or PHP file: functions, methods, types,
+                 classes, interfaces, traits, enums, fields, properties, variables and constants
   --gutter line  only the line number, no hash
   --gutter none  no address
   --blame        the commit, author and date of each line
@@ -116,7 +120,7 @@ flags:
                  not with ::<symbol> or --outline
 
 exit: 0 printed; 1 a target not printed: no file, the line changed, no declaration <symbol>,
-  not a Go file; 2 bad arguments
+  not a Go or PHP file; 2 bad arguments
 `
 
 const editHelp = `catnip edit applies edits to one file: all of them, or none if any does not match.
@@ -142,7 +146,7 @@ flags:
   --skip-checks    run no fixers and checks: for a file not meant to pass them yet
 ` + exitCodes
 
-const defHelp = `catnip def prints where a Go symbol is declared: its doc comment and signature, each line as
+const defHelp = `catnip def prints where a Go or PHP symbol is declared: its doc comment and signature, each line as
 <path>:<line>#<hash>: <text>, the address catnip show and edit take. The symbol is the last word of an
 expression from the line of a position, or a name. Each question gets a block: the question, then the
 lines of its declarations; blocks are separated by an empty line. Paths are relative to the current
@@ -152,8 +156,13 @@ usage: catnip def [--body] <question>...
   <path>:<line> <expression>           the expression stands on the line once
   <path>:<line>:<column> <expression>  the expression that covers the column, in bytes from 1
   <path>:<line>#<hash> <expression>    the line by its address; it must not have changed
-  <name>                               Func, Type.Method, pkg.Func, pkg.Type.Method; a bare
+  <name>                               Go: Func, Type.Method, pkg.Func, pkg.Type.Method;
+                                       PHP: Cart::add, 'Shop\Cart', 'Cart::$items'; a bare
                                        name matches the last segment of qualified names
+
+examples:
+  catnip def 'Shop\Cart'
+  catnip def src/Cart.php:12 '$this->items->add'
 
 flags:
   --body  print the whole declaration
@@ -163,22 +172,25 @@ exit: 0 every question answered; 1 a question has no answer: the line changed, t
   2 bad arguments
 `
 
-const refHelp = `catnip ref prints the uses of a Go symbol, each line as <path>:<line>#<hash>: <text>, the
-address catnip show and edit take, then after the line "implementations:" the types and methods
-that implement an interface type or a method of one. The symbol is the last word of an expression
-from the line of a position, or a name. Each question gets a block: the question, then the lines
-of each group by file, the files with most lines first; places on one line print as one line.
-Lines left out end the group as "<n> more lines in <m> files". Blocks are separated by an empty
-line. Paths are relative to the current directory; a file outside the project has an absolute
-path.
+const refHelp = `catnip ref prints the uses of a Go or PHP symbol, each line as <path>:<line>#<hash>: <text>, the
+address catnip show and edit take, then after the line "implementations:" the types, classes and
+methods that implement or override it. The symbol is the last word of an expression from the line of
+a position, or a name. Each question gets a block: the question, then the lines of each group by file,
+the files with most lines first; places on one line print as one line. Lines left out end the group
+as "<n> more lines in <m> files". Blocks are separated by an empty line. Paths are relative to the
+current directory; a file outside the project has an absolute path.
 
 usage: catnip ref [--limit <n>] <question>...
   <path>:<line> <expression>           the expression stands on the line once
   <path>:<line>:<column> <expression>  the expression that covers the column, in bytes from 1
   <path>:<line>#<hash> <expression>    the line by its address; it must not have changed
-  <name>                               Func, Type.Method, pkg.Func, pkg.Type.Method; a bare
+  <name>                               Go: Func, Type.Method, pkg.Func, pkg.Type.Method;
+                                       PHP: Cart::add, 'Shop\Cart', 'Cart::$items'; a bare
                                        name matches the last segment of qualified names and
                                        must name one declaration
+
+example:
+  catnip ref Cart::add
 
 flags:
   --limit <n>  lines of an answer instead of 60: first a line of each file, then the rest
@@ -380,6 +392,7 @@ func (s *showCmd) run(e env) int {
 		}
 		return ""
 	}
+	var navigator *nav.Navigator
 	for i, t := range ts {
 		if len(ts) > 1 {
 			if i > 0 {
@@ -387,7 +400,16 @@ func (s *showCmd) run(e env) int {
 			}
 			fmt.Fprintln(e.stdout, s.Targets[i])
 		}
-		out, warning, err := showTarget(t, rev, s.Outline, s.Gutter, s.Blame)
+		if (s.Outline || t.Symbol != "") && navigator == nil {
+			cwd, err := os.Getwd()
+			if err != nil {
+				fmt.Fprintln(e.stderr, prefix(i)+err.Error())
+				code = notApplied
+				continue
+			}
+			navigator = nav.New(cwd)
+		}
+		out, warning, err := showTarget(navigator, t, rev, s.Outline, s.Gutter, s.Blame)
 		if err != nil {
 			fmt.Fprintln(e.stderr, prefix(i)+err.Error())
 			code = notApplied
@@ -398,16 +420,22 @@ func (s *showCmd) run(e env) int {
 		}
 		fmt.Fprint(e.stdout, out)
 	}
+	if navigator != nil {
+		if err := navigator.Close(); err != nil {
+			fmt.Fprintln(e.stderr, err)
+			return max(code, notApplied)
+		}
+	}
 	return code
 }
 
 // showTarget is what show prints for one target, the file as it was in the git revision rev when rev is not "", and
 // the warning that its range is cut at the end of the file.
-func showTarget(t view.Target, rev string, outline bool, gutter string, blame bool) (string, string, error) {
+func showTarget(nav *nav.Navigator, t view.Target, rev string, outline bool, gutter string, blame bool) (string, string, error) {
 	ts := []view.Target{t}
 	if outline || t.Symbol != "" {
 		var err error
-		if ts, err = declarations(t, outline); err != nil {
+		if ts, err = nav.Show(t, outline); err != nil {
 			return "", "", err
 		}
 	}
@@ -439,20 +467,6 @@ func showTarget(t view.Target, rev string, outline bool, gutter string, blame bo
 		b.WriteString(out)
 	}
 	return b.String(), t.Cut(n), nil
-}
-
-// declarations is what show prints for a target with a symbol, or with outline.
-func declarations(t view.Target, outline bool) ([]view.Target, error) {
-	cwd, err := os.Getwd()
-	if err != nil {
-		return nil, err
-	}
-	n := nav.New(cwd)
-	ts, err := n.Show(t, outline)
-	if cerr := n.Close(); err == nil {
-		err = cerr
-	}
-	return ts, err
 }
 
 // editFlag is an edit of catnip edit, read by editFlags.

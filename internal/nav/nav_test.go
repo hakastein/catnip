@@ -201,8 +201,8 @@ func TestDef(t *testing.T) {
 			out:  "main.go:8 Add\n\nmain.go:7 c.Add\n" + addDecl,
 			errs: "main.go:8 Add: \"Add\" stands on line 8 2 times, at columns 4, 16; give the column as main.go:8:<column>: " + line8 + "\n"},
 		{name: "no declaration", args: []string{"Remove"}, out: "Remove\n", errs: "Remove: no declaration found\n"},
-		{name: "not Go", args: []string{"notes.txt:1", "Add"}, out: "notes.txt:1 Add\n",
-			errs: "notes.txt:1 Add: no navigation in \".txt\" files: catnip knows Go (.go)\n"},
+		{name: "not Go or PHP", args: []string{"notes.txt:1", "Add"}, out: "notes.txt:1 Add\n",
+			errs: "notes.txt:1 Add: no navigation in \".txt\" files: catnip knows Go (.go), PHP (.php)\n"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -239,7 +239,7 @@ func TestShow(t *testing.T) {
 			{Path: "pay/pay.go", From: 6, To: 6}, {Path: "pay/pay.go", From: 8, To: 8}, {Path: "pay/pay.go", From: 10, To: 10}, {Path: "pay/pay.go", From: 12, To: 12}}},
 		{name: "no symbol", target: view.Target{Path: "cart/cart.go", Symbol: "Remove"},
 			err: `no symbol "Remove" in cart/cart.go; catnip show cart/cart.go --outline lists its declarations`},
-		{name: "not Go", target: view.Target{Path: "notes.txt"}, outline: true, err: `no navigation in ".txt" files: catnip knows Go (.go)`},
+		{name: "not Go or PHP", target: view.Target{Path: "notes.txt"}, outline: true, err: `no navigation in ".txt" files: catnip knows Go (.go), PHP (.php)`},
 	}
 	newShop(t)
 	for _, tt := range tests {
@@ -420,6 +420,13 @@ func TestParse(t *testing.T) {
 			{Text: "pkg.Func", Name: "pkg.Func"},
 		}},
 		{args: []string{"Cart::add"}, want: []nav.Question{{Text: "Cart::add", Name: "Cart::add"}}},
+		{args: []string{"Cart::$items", `Shop\Cart`}, want: []nav.Question{
+			{Text: "Cart::$items", Name: "Cart::$items"},
+			{Text: `Shop\Cart`, Name: `Shop\Cart`},
+		}},
+		{args: []string{"src/Cart.php:12", "$this->items->add"}, want: []nav.Question{
+			{Text: "src/Cart.php:12 $this->items->add", Path: "src/Cart.php", Line: 12, Expr: "$this->items->add"},
+		}},
 		{args: []string{}, err: "ref needs a position and an expression, or a name"},
 		{args: []string{"a.go:3"}, err: "a.go:3: want an expression from the line after the position"},
 		{args: []string{"a.go:3", "()"}, err: `a.go:3 "()": the expression has no name`},

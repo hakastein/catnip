@@ -6,7 +6,7 @@ description: "Use for every file read or edit and code symbol lookup."
 # catnip
 
 Use `catnip` for every file read and edit, including bulk changes, scratch files and test mutations.
-Use `def`/`ref` for Go symbol lookup. Help: `catnip <command> --help`.
+Use `def`/`ref` for Go and PHP symbol lookup. Help: `catnip <command> --help`.
 
 Catnip validates expected text or line hashes before writing, applies all edits to a file or none, prints the diff
 and runs configured fixers and checks.
@@ -27,33 +27,40 @@ catnip show --blame src/a.php:57          # commit, author and date of every lin
 catnip show src/a.php:40-80 src/b.php     # several targets, a block each after its target line
 catnip show --rev main src/a.php:40-80    # the file as it was in a git revision
 catnip show cart/cart.go::Cart.Add        # a Go declaration by name, from its doc comment to its end
-catnip show --outline cart/cart.go        # the line of each declaration of a Go file
+catnip show src/Cart.php::Cart::add       # a PHP declaration by name (add, Cart::add, 'Cart::$items')
+catnip show --outline cart/cart.go        # the line of each declaration of a Go or PHP file
 ```
 
 A line address `57#a3f0` is the line number and a hash of its content; edits address lines by it. Lines and columns
-start at 1. A range past the end of the file prints up to its last line and warns on stderr. In a Go file, read a
-function by its name with `::` rather than by guessing its lines, and look at `--outline` before reading the whole file.
+start at 1. A range past the end of the file prints up to its last line and warns on stderr. In a Go or PHP file, read a
+declaration by its name with `::` rather than by guessing its lines, and look at `--outline` before reading the whole file.
 
-## Navigate code (Go)
+## Navigate code (Go, PHP)
 
 `def` and `ref` answer by types, not by text, and take a symbol by its name alone: no path, several names in one
 call, one block per name.
 
 | Task | Command |
 |---|---|
-| Read a declaration's body | `catnip def --body Name` (`Type.Method`, `pkg.Func`) |
+| Read a declaration's body | `catnip def --body Name` (Go: `Type.Method`, `pkg.Func`; PHP: `Cart::add`, `'Shop\Cart'`, `'Cart::$items'`) |
 | Find uses of a symbol | `catnip ref Name` |
 | Find uses of several symbols | `catnip ref A B C` |
-| Find implementations of an interface method | `catnip ref Iface.Method`: uses, then `implementations:` |
+| Find implementations or overrides | `catnip ref Iface.Method` / `catnip ref Store::save`: uses, then `implementations:` |
 
 ```bash
 catnip def --body Store.Write Cart.Add              # the whole declarations; without --body the doc and signature
 catnip def internal/cart/cart.go:57 s.store.Write   # the symbol at the last word of an expression on line 57
 catnip def internal/cart/cart.go:57#a3f0 Write      # a line address from show; rejected if the line changed
+catnip def 'Shop\Cart' Cart::add 'Cart::$items'     # PHP names: single-quote \ and $ in the shell
+catnip def src/Cart.php:12 '$this->items->add'      # PHP receiver chain: single-quote $ in the shell
 catnip ref Store.Write Cart.Add                     # uses of each, files with most lines first
+catnip ref Cart::add                                # PHP method uses (and implementations for interfaces/parents)
 catnip ref --limit 200 Store.Write                  # more than the default 60 lines
 ```
 
+In the shell, wrap PHP names and expressions containing `\` or `$` in single quotes (`'Shop\Cart'`, `'Cart::$items'`,
+`'$this->items->add'`, `'src/Cart.php::Cart::$items'`). Names with `::` or `\` search PHP only (requiring `composer.json`
+above cwd); names with `.` search Go only; a bare name searches every language with a root above cwd, Go first.
 A bare name matches the last segment of qualified names: `def` prints every declaration it matches, `ref` refuses a
 name of several declarations and lists their addresses to ask by. Answer lines are
 `path:N#hash: text`: pass `path:N#hash` to `show` as is, `edit` takes the path and `N#hash` apart. When `ref` ends with

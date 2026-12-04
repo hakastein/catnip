@@ -40,6 +40,22 @@ func TestParseTarget(t *testing.T) {
 		{in: "we::ird/Makefile", want: view.Target{Path: "we::ird/Makefile"}},
 		{in: "d::a.go", want: view.Target{Path: "d::a.go"}},
 		{in: "a.go:3::Cart", err: "a.go:3::Cart: want <path>::<symbol>, a symbol takes no line"},
+		{in: "src/Cart.php::add", want: view.Target{Path: "src/Cart.php", Symbol: "add"}},
+		{in: "src/Cart.php::Cart::add", want: view.Target{Path: "src/Cart.php", Symbol: "Cart::add"}},
+		{in: "src/Cart.php::Cart::$items", want: view.Target{Path: "src/Cart.php", Symbol: "Cart::$items"}},
+		{in: "src/Cart.php::Cart::items", want: view.Target{Path: "src/Cart.php", Symbol: "Cart::items"}},
+		{in: `Box.php::Demo\Box::count`, want: view.Target{Path: "Box.php", Symbol: `Demo\Box::count`}},
+		{in: `Box.php::\Demo\Box::count`, want: view.Target{Path: "Box.php", Symbol: `\Demo\Box::count`}},
+		{in: `Box.php::Demo\Box::$items`, want: view.Target{Path: "Box.php", Symbol: `Demo\Box::$items`}},
+		{in: `Box.php::Demo\Box`, want: view.Target{Path: "Box.php", Symbol: `Demo\Box`}},
+		{in: "src/Cart.php::Корзина::добавить", want: view.Target{Path: "src/Cart.php", Symbol: "Корзина::добавить"}},
+		{in: "we::ird/Cart.php::Cart::add", want: view.Target{Path: "we::ird/Cart.php", Symbol: "Cart::add"}},
+		{in: "Box.php::A::B::C", err: `Box.php::A::B::C: "A::B::C" is not a PHP symbol (want Name, Class::Name, Class::$Name or Ns\Class::Name)`},
+		{in: "src/Cart.php::Cart::$", err: `src/Cart.php::Cart::$: "Cart::$" is not a PHP symbol (want Name, Class::Name, Class::$Name or Ns\Class::Name)`},
+		{in: "src/Cart.php::not-a-sym", err: `src/Cart.php::not-a-sym: "not-a-sym" is not a PHP symbol (want Name, Class::Name, Class::$Name or Ns\Class::Name)`},
+		{in: "src/Cart.php::Cart.add", err: `src/Cart.php::Cart.add: "Cart.add" is not a PHP symbol (want Name, Class::Name, Class::$Name or Ns\Class::Name)`},
+		{in: "src/Cart.php:12::Cart::add", err: "src/Cart.php:12::Cart::add: want <path>::<symbol>, a symbol takes no line"},
+		{in: "src/Cart.php:12::add", err: "src/Cart.php:12::add: want <path>::<symbol>, a symbol takes no line"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.in, func(t *testing.T) {

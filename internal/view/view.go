@@ -29,10 +29,22 @@ type Target struct {
 
 var suffix = regexp.MustCompile(`^(.+?):(\d+)(?:-(\d+)|:(\d+)|(#.*))?$`)
 
-// ParseTarget reads path, path:from-to, path:line, path:line:column (1-based, as positions in LSP tools print them)
-// path:line#hash, the address catnip prints, or path::symbol. A position shows context lines on each side. The symbol
-// is Name or Type.Name of Go identifiers after the last ::; otherwise :: is part of the path.
+// ParseTarget reads path, path:from-to, path:line, path:line:column (1-based, as positions in LSP tools print them),
+// path:line#hash, the address catnip prints, or path::symbol. A position shows context lines on each side. For a
+// .php path before the first :: the symbol is [Ns\]Name, [Ns\]Class::Name or [Ns\]Class::$Name of PHP identifiers;
+// otherwise the symbol is Name or Type.Name of Go identifiers after the last ::; when the text after :: is not a
+// Go symbol, :: is part of the path.
 func ParseTarget(s string, context int) (Target, error) {
+	if i := phpSplit(s); i > 0 {
+		if suffix.MatchString(s[:i]) {
+			return Target{}, fmt.Errorf("%s: want <path>::<symbol>, a symbol takes no line", s)
+		}
+		sym := s[i+2:]
+		if !isPHPSymbol(sym) {
+			return Target{}, fmt.Errorf("%s: %q is not a PHP symbol (want Name, Class::Name, Class::$Name or Ns\\Class::Name)", s, sym)
+		}
+		return Target{Path: s[:i], Symbol: sym}, nil
+	}
 	if i := strings.LastIndex(s, "::"); i > 0 && isSymbol(s[i+2:]) {
 		if suffix.MatchString(s[:i]) {
 			return Target{}, fmt.Errorf("%s: want <path>::<symbol>, a symbol takes no line", s)
@@ -70,10 +82,68 @@ func ParseTarget(s string, context int) (Target, error) {
 	return t, nil
 }
 
-// isSymbol reports whether s is Name or Type.Name, as show takes a symbol after ::.
+// isSymbol reports whether s is Name or Type.Name, as show takes a Go symbol after ::.
 func isSymbol(s string) bool {
 	typ, name, found := strings.Cut(s, ".")
 	return token.IsIdentifier(typ) && (!found || token.IsIdentifier(name))
+}
+
+// phpSplit is the byte index of the first "::" in s after a .php path (also with a line suffix, so a.php:3::C::m
+// reports "a symbol takes no line"), or -1 when s has none.
+func phpSplit(s string) int {
+	for off := 0; ; {
+		j := strings.Index(s[off:], "::")
+		if j < 0 {
+			return -1
+		}
+		i := off + j
+		p := s[:i]
+		if m := suffix.FindStringSubmatch(p); m != nil {
+			p = m[1]
+		}
+		if strings.HasSuffix(p, ".php") {
+			return i
+		}
+		off = i + 2
+	}
+}
+
+// isPHPSymbol reports whether s is [Ns\]Name, [Ns\]Class::Name or [Ns\]Class::$Name of PHP identifiers.
+func isPHPSymbol(s string) bool {
+	if cls, member, found := strings.Cut(s, "::"); found {
+		return isPHPQualified(cls) && isPHPIdent(strings.TrimPrefix(member, "$"))
+	}
+	return isPHPQualified(s)
+}
+
+// isPHPQualified reports whether s is a PHP identifier or namespace-qualified name ([\]Ident(\Ident)*).
+func isPHPQualified(s string) bool {
+	s = strings.TrimPrefix(s, `\`)
+	if s == "" {
+		return false
+	}
+	for _, part := range strings.Split(s, `\`) {
+		if !isPHPIdent(part) {
+			return false
+		}
+	}
+	return true
+}
+
+// isPHPIdent reports whether s is a PHP identifier: [a-zA-Z_\x80-\xff][a-zA-Z0-9_\x80-\xff]*.
+func isPHPIdent(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		b := s[i]
+		letter := b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b == '_' || b >= 0x80
+		digit := b >= '0' && b <= '9'
+		if i == 0 && !letter || i > 0 && !letter && !digit {
+			return false
+		}
+	}
+	return true
 }
 
 // Gutters are what Render prints before each line: its address <n>#<hash>, its number, or nothing.
