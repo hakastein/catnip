@@ -17,8 +17,8 @@ github.com/google/pprof v0.0.0-20261016150608-1facf8f91b50 h1:PlNWJRxu5APSV0pWqf
 github.com/google/pprof v0.0.0-20261016150608-1facf8f91b50/go.mod h1:yUo1AMMpsPIDFGuwDK8nLcf8+vvAd5l2O6JDZ6hpwrM=
 github.com/google/uuid v1.6.0 h1:NIvaJDMOsjHA8n1jAhLSgzrAzy1Hgr+hNrb57e+94F0=
 github.com/google/uuid v1.6.0/go.mod h1:TIyPZe4MgqvfeYDBFedMoGGpEw/LqOeaOT+nhxU+yHo=
-github.com/hakastein/agent-lsp v0.10.1 h1:zRbiwFuIrm7KLy/kKv5TMbB6gTHdUBEykuE65YPySMY=
-github.com/hakastein/agent-lsp v0.10.1/go.mod h1:OcW0RcdNaEq8Sd05kRaRZp/Oy2/8OrTIWCbQDX4bqJU=
+github.com/hakastein/agent-lsp v0.10.2 h1:lTBGikxir7IF/LG7xrPs4mo6yN/Hh3lpx5TNOAh+kjM=
+github.com/hakastein/agent-lsp v0.10.2/go.mod h1:OcW0RcdNaEq8Sd05kRaRZp/Oy2/8OrTIWCbQDX4bqJU=
 github.com/hakastein/go-git/v6 v6.0.0-20261204120950-4eab87ae5321 h1:7Le8juaRx67rzRum55wLqLe0pFiqOa/0i/nYRfPECKU=
 github.com/hakastein/go-git/v6 v6.0.0-20261204120950-4eab87ae5321/go.mod h1:U8gYDezgjxZN/TRHewlAXfwNUHGiH4GPW/kuPa/aCtg=
 github.com/hakastein/php-parser v0.8.3-0.20261203163711-18a1b3420854 h1:7WfUjnjwT8txMMpmeNK/rTiph4+03tqS5jr/ytQPcts=

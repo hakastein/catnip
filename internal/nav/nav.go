@@ -99,35 +99,35 @@ func position(s string) (Question, error) {
 	return Question{Path: t.Path, Line: t.Line, Column: t.Column, Hash: t.Hash}, nil
 }
 
-// language binds a file extension to its root discovery, agent-lsp index opener and symbol naming rules.
+// language binds a file extension to its root discovery, agent-lsp index opener and symbol lookup rules.
 type language struct {
-	name      string                                    // "Go", "PHP": in errors
-	ext       string                                    // ".go", ".php"
-	fileRoot  func(dir string) (string, error)          // root for a question with a file
-	nameRoot  func(dir string) (string, error)          // root for a name without a position
-	open      func(root string) (provider, error)       // opens the language's index for root
-	queryName func(name string) string                  // normalizes a name for Symbols
-	matchShow func(want string, s agentlsp.Symbol) bool // matches a show ::<symbol> against an Outline entry
+	name     string                                                         // "Go", "PHP": in errors
+	ext      string                                                         // ".go", ".php"
+	fileRoot func(dir string) (string, error)                               // root for a question with a file
+	nameRoot func(dir string) (string, error)                               // root for a name without a position
+	open     func(root string) (provider, error)                            // opens the language's index for root
+	lookup   func(ix provider, name string) ([]agentlsp.Symbol, error)      // resolves a name query via Symbols
+	show     func(ix provider, file, sym string) ([]agentlsp.Symbol, error) // resolves show <file>::<sym>
 }
 
 var (
 	goLang = language{
-		name:      "Go",
-		ext:       ".go",
-		fileRoot:  goRoot,
-		nameRoot:  goRoot,
-		open:      func(root string) (provider, error) { return golang.Open(root, nil) },
-		queryName: func(name string) string { return name },
-		matchShow: goMatchShow,
+		name:     "Go",
+		ext:      ".go",
+		fileRoot: goRoot,
+		nameRoot: goRoot,
+		open:     func(root string) (provider, error) { return golang.Open(root, nil) },
+		lookup:   goLookup,
+		show:     goShow,
 	}
 	phpLang = language{
-		name:      "PHP",
-		ext:       ".php",
-		fileRoot:  phpFileRoot,
-		nameRoot:  composerRoot,
-		open:      openPHP,
-		queryName: phpSymbolName,
-		matchShow: phpMatchShow,
+		name:     "PHP",
+		ext:      ".php",
+		fileRoot: phpFileRoot,
+		nameRoot: composerRoot,
+		open:     openPHP,
+		lookup:   phpLookup,
+		show:     phpShow,
 	}
 	languages = []language{goLang, phpLang} // order is the order of answers by name: Go first
 )
@@ -490,7 +490,7 @@ func (n *Navigator) symbols(name string) ([]symbol, error) {
 		if err != nil {
 			return nil, err
 		}
-		syms, err := ix.Symbols(l.queryName(name))
+		syms, err := l.lookup(ix, name)
 		if err != nil {
 			return nil, err
 		}
@@ -511,23 +511,77 @@ func (n *Navigator) symbols(name string) ([]symbol, error) {
 	return out, nil
 }
 
-// phpSymbolName strips a leading "$" from the member part after "::" (Cart::$items -> Cart::items), since agent-lsp
-// names PHP properties without "$".
-func phpSymbolName(name string) string {
-	if cls, member, found := strings.Cut(name, "::"); found {
-		return cls + "::" + strings.TrimPrefix(member, "$")
+func goLookup(ix provider, name string) ([]agentlsp.Symbol, error) {
+	return ix.Symbols(name)
+}
+
+func phpLookup(ix provider, name string) ([]agentlsp.Symbol, error) {
+	q, propOnly := phpParseSymbol(name)
+	syms, err := ix.Symbols(q)
+	if err != nil || !propOnly {
+		return syms, err
 	}
-	return name
+	return slices.DeleteFunc(syms, func(s agentlsp.Symbol) bool {
+		return s.Kind != agentlsp.KindProperty
+	}), nil
 }
 
-func goMatchShow(want string, s agentlsp.Symbol) bool {
-	return want == s.Name || s.Container != "" && want == s.Container+"."+s.Name
+// phpParseSymbol strips a leading "$" from the member part after "::" (Cart::$items -> Cart::items, propOnly=true),
+// since agent-lsp names PHP properties without "$" and "$" in PHP denotes a property only.
+func phpParseSymbol(name string) (query string, propOnly bool) {
+	if cls, member, found := strings.Cut(name, "::"); found {
+		if prop, ok := strings.CutPrefix(member, "$"); ok {
+			return cls + "::" + prop, true
+		}
+	}
+	return name, false
 }
 
-// phpMatchShow matches a PHP show symbol (add, Cart::add, Cart::$items, Cart::items) against s, following PHP case
-// rules: classes, functions and methods are case-insensitive; constants and properties are case-sensitive.
+func goShow(ix provider, file, want string) ([]agentlsp.Symbol, error) {
+	syms, err := ix.Outline(file)
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(syms, func(s agentlsp.Symbol) bool {
+		return want != s.Name && (s.Container == "" || want != s.Container+"."+s.Name)
+	}), nil
+}
+
+// phpShow resolves a PHP show symbol in file: names with a namespace ("\") resolve through Symbols filtered to file,
+// others match Outline entries following PHP case rules; "$" after "::" restricts to KindProperty.
+func phpShow(ix provider, file, want string) ([]agentlsp.Symbol, error) {
+	if strings.Contains(want, `\`) {
+		if _, err := ix.Outline(file); err != nil {
+			return nil, err
+		}
+		syms, err := phpLookup(ix, want)
+		if err != nil {
+			return nil, err
+		}
+		clean := filepath.Clean(file)
+		return slices.DeleteFunc(syms, func(s agentlsp.Symbol) bool {
+			return filepath.Clean(s.File) != clean
+		}), nil
+	}
+	syms, err := ix.Outline(file)
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(syms, func(s agentlsp.Symbol) bool {
+		return !phpMatchShow(want, s)
+	}), nil
+}
+
+// phpMatchShow matches an unqualified PHP show symbol (add, Cart::add, Cart::$items, Cart::items) against s,
+// following PHP case rules: classes, functions and methods are case-insensitive; constants and properties are
+// case-sensitive; "$" after "::" matches KindProperty only.
 func phpMatchShow(want string, s agentlsp.Symbol) bool {
 	cls, member, hasClass := strings.Cut(want, "::")
+	if hasClass {
+		if prop, ok := strings.CutPrefix(member, "$"); ok {
+			return s.Kind == agentlsp.KindProperty && s.Container != "" && strings.EqualFold(cls, s.Container) && prop == s.Name
+		}
+	}
 	caseSensitive := s.Kind == agentlsp.KindConst || s.Kind == agentlsp.KindClassConst || s.Kind == agentlsp.KindProperty
 	sameName := func(a, b string) bool {
 		if caseSensitive {
@@ -536,7 +590,7 @@ func phpMatchShow(want string, s agentlsp.Symbol) bool {
 		return strings.EqualFold(a, b)
 	}
 	if hasClass {
-		return s.Container != "" && strings.EqualFold(cls, s.Container) && sameName(strings.TrimPrefix(member, "$"), s.Name)
+		return s.Container != "" && strings.EqualFold(cls, s.Container) && sameName(member, s.Name)
 	}
 	return sameName(want, s.Name)
 }
@@ -579,21 +633,28 @@ func (n *Navigator) Show(t view.Target, outline bool) ([]view.Target, error) {
 	if err != nil {
 		return nil, err
 	}
-	syms, err := ix.Outline(path)
+	var ts []view.Target
+	if outline {
+		syms, err := ix.Outline(path)
+		if err != nil {
+			return nil, err
+		}
+		for _, s := range syms {
+			if len(ts) == 0 || ts[len(ts)-1].From != s.Line { // names declared on one line share it
+				ts = append(ts, view.Target{Path: t.Path, From: s.Line, To: s.Line})
+			}
+		}
+		return ts, nil
+	}
+	syms, err := l.show(ix, path, t.Symbol)
 	if err != nil {
 		return nil, err
 	}
-	var ts []view.Target
 	for _, s := range syms {
-		switch {
-		case outline && (len(ts) == 0 || ts[len(ts)-1].From != s.Line): // names declared on one line share it
-			ts = append(ts, view.Target{Path: t.Path, From: s.Line, To: s.Line})
-		case !outline && l.matchShow(t.Symbol, s):
-			from, to := declLines(s.Declaration, true)
-			ts = append(ts, view.Target{Path: t.Path, From: from, To: to})
-		}
+		from, to := declLines(s.Declaration, true)
+		ts = append(ts, view.Target{Path: t.Path, From: from, To: to})
 	}
-	if !outline && len(ts) == 0 {
+	if len(ts) == 0 {
 		return nil, fmt.Errorf("no symbol %q in %s; catnip show %s --outline lists its declarations", t.Symbol, t.Path, t.Path)
 	}
 	return ts, nil

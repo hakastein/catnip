@@ -31,15 +31,19 @@ var suffix = regexp.MustCompile(`^(.+?):(\d+)(?:-(\d+)|:(\d+)|(#.*))?$`)
 
 // ParseTarget reads path, path:from-to, path:line, path:line:column (1-based, as positions in LSP tools print them),
 // path:line#hash, the address catnip prints, or path::symbol. A position shows context lines on each side. For a
-// .php path before the first :: the symbol is Name, Class::Name or Class::$Name of PHP identifiers; otherwise the
-// symbol is Name or Type.Name of Go identifiers after the last ::; when the text after :: is not a symbol, :: is
-// part of the path.
+// .php path before the first :: the symbol is [Ns\]Name, [Ns\]Class::Name or [Ns\]Class::$Name of PHP identifiers;
+// otherwise the symbol is Name or Type.Name of Go identifiers after the last ::; when the text after :: is not a
+// Go symbol, :: is part of the path.
 func ParseTarget(s string, context int) (Target, error) {
-	if i := phpSplit(s); i > 0 && isPHPSymbol(s[i+2:]) {
+	if i := phpSplit(s); i > 0 {
 		if suffix.MatchString(s[:i]) {
 			return Target{}, fmt.Errorf("%s: want <path>::<symbol>, a symbol takes no line", s)
 		}
-		return Target{Path: s[:i], Symbol: s[i+2:]}, nil
+		sym := s[i+2:]
+		if !isPHPSymbol(sym) {
+			return Target{}, fmt.Errorf("%s: %q is not a PHP symbol (want Name, Class::Name, Class::$Name or Ns\\Class::Name)", s, sym)
+		}
+		return Target{Path: s[:i], Symbol: sym}, nil
 	}
 	if i := strings.LastIndex(s, "::"); i > 0 && isSymbol(s[i+2:]) {
 		if suffix.MatchString(s[:i]) {
@@ -104,12 +108,26 @@ func phpSplit(s string) int {
 	}
 }
 
-// isPHPSymbol reports whether s is Name, Class::Name or Class::$Name of PHP identifiers.
+// isPHPSymbol reports whether s is [Ns\]Name, [Ns\]Class::Name or [Ns\]Class::$Name of PHP identifiers.
 func isPHPSymbol(s string) bool {
 	if cls, member, found := strings.Cut(s, "::"); found {
-		return isPHPIdent(cls) && isPHPIdent(strings.TrimPrefix(member, "$"))
+		return isPHPQualified(cls) && isPHPIdent(strings.TrimPrefix(member, "$"))
 	}
-	return isPHPIdent(s)
+	return isPHPQualified(s)
+}
+
+// isPHPQualified reports whether s is a PHP identifier or namespace-qualified name ([\]Ident(\Ident)*).
+func isPHPQualified(s string) bool {
+	s = strings.TrimPrefix(s, `\`)
+	if s == "" {
+		return false
+	}
+	for _, part := range strings.Split(s, `\`) {
+		if !isPHPIdent(part) {
+			return false
+		}
+	}
+	return true
 }
 
 // isPHPIdent reports whether s is a PHP identifier: [a-zA-Z_\x80-\xff][a-zA-Z0-9_\x80-\xff]*.

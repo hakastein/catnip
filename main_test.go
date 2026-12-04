@@ -68,6 +68,7 @@ func TestRun(t *testing.T) {
 		{name: "show --rev empty", project: `{}`, before: "a\n", args: []string{"show", "--rev", "", "p/a.txt"}, code: badUsage, after: "a\n"},
 		{name: "show --rev of a symbol", project: `{}`, before: "a\n", args: []string{"show", "--rev", "HEAD", "p/a.go::A"}, code: badUsage, after: "a\n"},
 		{name: "show --rev of a PHP symbol", project: `{}`, before: "a\n", args: []string{"show", "--rev", "HEAD", "p/a.php::Cart::add"}, code: badUsage, after: "a\n"},
+		{name: "show a malformed PHP symbol", project: `{}`, before: "a\n", args: []string{"show", "p/a.php::A::B::C"}, code: badUsage, after: "a\n"},
 		{name: "insert after a line", project: `{}`, before: "a\n", args: []string{"edit", "p/a.txt", "--after", "1#" + edit.Hash("a"), "b"}, code: ok, after: "a\nb\n"},
 		{name: "insert at a changed line: nothing applied", project: `{}`, before: "a\n", args: []string{"edit", "p/a.txt", "--before", "1#" + edit.Hash("x"), "b"}, code: notApplied, after: "a\n"},
 		{name: "write keeps BOM and CRLF of the file", project: `{}`, before: "\ufeffa\r\n", args: []string{"write", "p/a.txt"}, stdin: "b\nc\n", code: ok, after: "\ufeffb\r\nc\r\n"},

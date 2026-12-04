@@ -78,6 +78,18 @@ class DiskStore implements Store
     public function save(Cart $c): void {}
 }
 `,
+	"src/Demo/Box.php": `<?php
+
+namespace Demo;
+
+class Box
+{
+    public const TAG = 'box';
+    protected array $items = [];
+    protected function items(): array { return $this->items; }
+    protected function count(): int { return count($this->items); }
+}
+`,
 	"src/Legacy/Old.php": `<?php
 
 namespace Legacy;
@@ -131,9 +143,12 @@ var (
 		at("src/Shop/Cart.php", 11, "    public Items $items;")
 	phpCartAddDecl = at("src/Shop/Cart.php", 13, "    /** Adds an item to the cart. */") +
 		at("src/Shop/Cart.php", 14, "    public function add(string $name): void")
-	phpSaveUse  = at("src/Shop/Cart.php", 21, "        $s->save($this);")
-	phpMemSave  = at("src/Shop/Store.php", 17, "    public function save(Cart $c): void {}")
-	phpDiskSave = at("src/Shop/Store.php", 22, "    public function save(Cart $c): void {}")
+	phpSaveUse      = at("src/Shop/Cart.php", 21, "        $s->save($this);")
+	phpMemSave      = at("src/Shop/Store.php", 17, "    public function save(Cart $c): void {}")
+	phpDiskSave     = at("src/Shop/Store.php", 22, "    public function save(Cart $c): void {}")
+	phpBoxItemsProp = at("src/Demo/Box.php", 8, "    protected array $items = [];")
+	phpBoxItemsMeth = at("src/Demo/Box.php", 9, "    protected function items(): array { return $this->items; }")
+	phpBoxCountMeth = at("src/Demo/Box.php", 10, "    protected function count(): int { return count($this->items); }")
 )
 
 func TestPHPDef(t *testing.T) {
@@ -156,6 +171,14 @@ func TestPHPDef(t *testing.T) {
 			out: "Cart::$items\n" + phpCartItemsDecl, answered: true},
 		{name: "property without dollar sign", args: []string{"Cart::items"},
 			out: "Cart::items\n" + phpCartItemsDecl, answered: true},
+		{name: "dollar sign ignores method of the same name", args: []string{"Box::$count"},
+			out: "Box::$count\n", errs: "Box::$count: no declaration found\n"},
+		{name: "dollar sign ignores class constant of the same name", args: []string{"Box::$TAG"},
+			out: "Box::$TAG\n", errs: "Box::$TAG: no declaration found\n"},
+		{name: "dollar sign picks property over method of the same name", args: []string{"Box::$items"},
+			out: "Box::$items\n" + phpBoxItemsProp, answered: true},
+		{name: "without dollar sign returns both property and method", args: []string{"Box::items"},
+			out: "Box::items\n" + phpBoxItemsProp + phpBoxItemsMeth, answered: true},
 		{name: "vendor file uses project root, not package composer.json", args: []string{"vendor/acme/lib/src/X.php:11", "$c->add"},
 			out: "vendor/acme/lib/src/X.php:11 $c->add\n" + phpCartAddDecl, answered: true},
 		{name: "catnipignore hides Legacy class", args: []string{"Old"},
@@ -212,6 +235,8 @@ func TestPHPRef(t *testing.T) {
 			out: "Store::save\n" + phpSaveUse + "implementations:\n" + phpMemSave + "1 more lines in 1 files\n", answered: true},
 		{name: "vendor use printed relative", args: []string{"Cart::add"}, limit: 60,
 			out: "Cart::add\n" + at("vendor/acme/lib/src/X.php", 11, "        $c->add('x');"), answered: true},
+		{name: "dollar sign disambiguates property from method of same name", args: []string{"Box::$items"}, limit: 60,
+			out: "Box::$items\n" + phpBoxItemsMeth + phpBoxCountMeth, answered: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -257,6 +282,28 @@ func TestPHPShow(t *testing.T) {
 			err: `no symbol "cart::$ITEMS" in src/Shop/Cart.php; catnip show src/Shop/Cart.php --outline lists its declarations`},
 		{name: "property without dollar", target: view.Target{Path: "src/Shop/Cart.php", Symbol: "Cart::items"},
 			want: []view.Target{{Path: "src/Shop/Cart.php", From: 10, To: 11}}},
+		{name: "dollar ignores method", target: view.Target{Path: "src/Demo/Box.php", Symbol: "Box::$count"},
+			err: `no symbol "Box::$count" in src/Demo/Box.php; catnip show src/Demo/Box.php --outline lists its declarations`},
+		{name: "dollar ignores class constant", target: view.Target{Path: "src/Demo/Box.php", Symbol: "Box::$TAG"},
+			err: `no symbol "Box::$TAG" in src/Demo/Box.php; catnip show src/Demo/Box.php --outline lists its declarations`},
+		{name: "dollar picks only property when method shares name", target: view.Target{Path: "src/Demo/Box.php", Symbol: "Box::$items"},
+			want: []view.Target{{Path: "src/Demo/Box.php", From: 8, To: 8}}},
+		{name: "without dollar returns property and method", target: view.Target{Path: "src/Demo/Box.php", Symbol: "Box::items"},
+			want: []view.Target{{Path: "src/Demo/Box.php", From: 8, To: 8}, {Path: "src/Demo/Box.php", From: 9, To: 9}}},
+		{name: "namespaced class and method", target: view.Target{Path: "src/Demo/Box.php", Symbol: `Demo\Box::count`},
+			want: []view.Target{{Path: "src/Demo/Box.php", From: 10, To: 10}}},
+		{name: "leading backslash namespace", target: view.Target{Path: "src/Demo/Box.php", Symbol: `\Demo\Box::count`},
+			want: []view.Target{{Path: "src/Demo/Box.php", From: 10, To: 10}}},
+		{name: "namespaced class and method case-insensitive", target: view.Target{Path: "src/Demo/Box.php", Symbol: `demo\box::COUNT`},
+			want: []view.Target{{Path: "src/Demo/Box.php", From: 10, To: 10}}},
+		{name: "namespaced property with dollar", target: view.Target{Path: "src/Demo/Box.php", Symbol: `Demo\Box::$items`},
+			want: []view.Target{{Path: "src/Demo/Box.php", From: 8, To: 8}}},
+		{name: "namespaced dollar ignores method", target: view.Target{Path: "src/Demo/Box.php", Symbol: `Demo\Box::$count`},
+			err: `no symbol "Demo\\Box::$count" in src/Demo/Box.php; catnip show src/Demo/Box.php --outline lists its declarations`},
+		{name: "namespaced class alone", target: view.Target{Path: "src/Demo/Box.php", Symbol: `Demo\Box`},
+			want: []view.Target{{Path: "src/Demo/Box.php", From: 5, To: 11}}},
+		{name: "wrong namespace does not match", target: view.Target{Path: "src/Demo/Box.php", Symbol: `Wrong\Box::count`},
+			err: `no symbol "Wrong\\Box::count" in src/Demo/Box.php; catnip show src/Demo/Box.php --outline lists its declarations`},
 		{name: "outline includes properties", target: view.Target{Path: "src/Shop/Cart.php"}, outline: true,
 			want: []view.Target{
 				{Path: "src/Shop/Cart.php", From: 6, To: 6},
@@ -471,22 +518,21 @@ func TestPHPEmptyGitDirIgnored(t *testing.T) {
 
 func TestPHPConfigEmptyArray(t *testing.T) {
 	dir := newFixture(t, map[string]string{
-		"composer.json":     `{"config": []}` + "\n",
-		"sub/composer.json": "{}\n",
-		"sub/SubApp.php":    "<?php\n\nclass SubApp {}\n",
+		"composer.json":                 `{"config": []}` + "\n",
+		"src/SubApp.php":                "<?php\n\nclass SubApp { public function ping(): void {} }\n",
+		"vendor/acme/lib/composer.json": `{"name": "acme/lib"}` + "\n",
+		"vendor/acme/lib/src/Call.php":  "<?php\n\nfunction f(SubApp $a): void { $a->ping(); }\n",
 	})
-	subDir := filepath.Join(dir, "sub")
-	t.Chdir(subDir)
-	qs, err := nav.Parse("def", []string{"SubApp"})
+	qs, err := nav.Parse("def", []string{"vendor/acme/lib/src/Call.php:3", "$a->ping"})
 	require.NoError(t, err)
-	n := nav.New(subDir)
+	n := nav.New(dir)
 	var out, errs bytes.Buffer
 
 	answered := n.Def(qs, false, &out, &errs)
 
 	require.NoError(t, n.Close())
 	assert.True(t, answered, errs.String())
-	assert.Equal(t, "SubApp\n"+at("SubApp.php", 3, "class SubApp {}"), out.String())
+	assert.Equal(t, "vendor/acme/lib/src/Call.php:3 $a->ping\n"+at("src/SubApp.php", 3, "class SubApp { public function ping(): void {} }"), out.String())
 }
 
 func TestPHPGitOnlyFileRoot(t *testing.T) {

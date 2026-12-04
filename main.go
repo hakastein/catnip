@@ -392,6 +392,7 @@ func (s *showCmd) run(e env) int {
 		}
 		return ""
 	}
+	var navigator *nav.Navigator
 	for i, t := range ts {
 		if len(ts) > 1 {
 			if i > 0 {
@@ -399,7 +400,16 @@ func (s *showCmd) run(e env) int {
 			}
 			fmt.Fprintln(e.stdout, s.Targets[i])
 		}
-		out, warning, err := showTarget(t, rev, s.Outline, s.Gutter, s.Blame)
+		if (s.Outline || t.Symbol != "") && navigator == nil {
+			cwd, err := os.Getwd()
+			if err != nil {
+				fmt.Fprintln(e.stderr, prefix(i)+err.Error())
+				code = notApplied
+				continue
+			}
+			navigator = nav.New(cwd)
+		}
+		out, warning, err := showTarget(navigator, t, rev, s.Outline, s.Gutter, s.Blame)
 		if err != nil {
 			fmt.Fprintln(e.stderr, prefix(i)+err.Error())
 			code = notApplied
@@ -410,16 +420,22 @@ func (s *showCmd) run(e env) int {
 		}
 		fmt.Fprint(e.stdout, out)
 	}
+	if navigator != nil {
+		if err := navigator.Close(); err != nil {
+			fmt.Fprintln(e.stderr, err)
+			return max(code, notApplied)
+		}
+	}
 	return code
 }
 
 // showTarget is what show prints for one target, the file as it was in the git revision rev when rev is not "", and
 // the warning that its range is cut at the end of the file.
-func showTarget(t view.Target, rev string, outline bool, gutter string, blame bool) (string, string, error) {
+func showTarget(nav *nav.Navigator, t view.Target, rev string, outline bool, gutter string, blame bool) (string, string, error) {
 	ts := []view.Target{t}
 	if outline || t.Symbol != "" {
 		var err error
-		if ts, err = declarations(t, outline); err != nil {
+		if ts, err = nav.Show(t, outline); err != nil {
 			return "", "", err
 		}
 	}
@@ -451,20 +467,6 @@ func showTarget(t view.Target, rev string, outline bool, gutter string, blame bo
 		b.WriteString(out)
 	}
 	return b.String(), t.Cut(n), nil
-}
-
-// declarations is what show prints for a target with a symbol, or with outline.
-func declarations(t view.Target, outline bool) ([]view.Target, error) {
-	cwd, err := os.Getwd()
-	if err != nil {
-		return nil, err
-	}
-	n := nav.New(cwd)
-	ts, err := n.Show(t, outline)
-	if cerr := n.Close(); err == nil {
-		err = cerr
-	}
-	return ts, err
 }
 
 // editFlag is an edit of catnip edit, read by editFlags.
