@@ -40,6 +40,17 @@ func TestParseTarget(t *testing.T) {
 		{in: "we::ird/Makefile", want: view.Target{Path: "we::ird/Makefile"}},
 		{in: "d::a.go", want: view.Target{Path: "d::a.go"}},
 		{in: "a.go:3::Cart", err: "a.go:3::Cart: want <path>::<symbol>, a symbol takes no line"},
+		{in: "src/Cart.php::add", want: view.Target{Path: "src/Cart.php", Symbol: "add"}},
+		{in: "src/Cart.php::Cart::add", want: view.Target{Path: "src/Cart.php", Symbol: "Cart::add"}},
+		{in: "src/Cart.php::Cart::$items", want: view.Target{Path: "src/Cart.php", Symbol: "Cart::$items"}},
+		{in: "src/Cart.php::Cart::items", want: view.Target{Path: "src/Cart.php", Symbol: "Cart::items"}},
+		{in: "src/Cart.php::Корзина::добавить", want: view.Target{Path: "src/Cart.php", Symbol: "Корзина::добавить"}},
+		{in: "we::ird/Cart.php::Cart::add", want: view.Target{Path: "we::ird/Cart.php", Symbol: "Cart::add"}},
+		{in: "src/Cart.php::Cart::add::more", want: view.Target{Path: "src/Cart.php::Cart::add", Symbol: "more"}},
+		{in: "src/Cart.php::Cart::$", want: view.Target{Path: "src/Cart.php::Cart::$"}},
+		{in: "src/Cart.php::not-a-sym", want: view.Target{Path: "src/Cart.php::not-a-sym"}},
+		{in: "src/Cart.php:12::Cart::add", err: "src/Cart.php:12::Cart::add: want <path>::<symbol>, a symbol takes no line"},
+		{in: "src/Cart.php:12::add", err: "src/Cart.php:12::add: want <path>::<symbol>, a symbol takes no line"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.in, func(t *testing.T) {

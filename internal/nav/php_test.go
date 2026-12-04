@@ -1,0 +1,424 @@
+package nav_test
+
+import (
+	"bytes"
+	"database/sql"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	_ "modernc.org/sqlite"
+
+	"github.com/hakastein/catnip/internal/nav"
+	"github.com/hakastein/catnip/internal/view"
+)
+
+// phpShop is a PHP project fixture by file.
+var phpShop = map[string]string{
+	"composer.json": "{}\n",
+	".catnipignore": "# generated and legacy\n\n/src/Legacy/\n",
+	"src/Shop/Items.php": `<?php
+
+namespace Shop;
+
+/** Holds cart items. */
+class Items
+{
+    /** Adds an item. */
+    public function add(string $name): void
+    {
+    }
+}
+`,
+	"src/Shop/Cart.php": `<?php
+
+namespace Shop;
+
+/** Shopping cart. */
+class Cart
+{
+    use Loggable;
+
+    /** Cart items. */
+    public Items $items;
+
+    /** Adds an item to the cart. */
+    public function add(string $name): void
+    {
+        $this->items->add($name);
+    }
+
+    public function checkout(Store $s): void
+    {
+        $s->save($this);
+    }
+}
+`,
+	"src/Shop/Store.php": `<?php
+
+namespace Shop;
+
+interface Store
+{
+    public function save(Cart $c): void;
+}
+
+trait Loggable
+{
+    public function log(string $msg): void {}
+}
+
+class MemStore implements Store
+{
+    public function save(Cart $c): void {}
+}
+
+class DiskStore implements Store
+{
+    public function save(Cart $c): void {}
+}
+`,
+	"src/Legacy/Old.php": `<?php
+
+namespace Legacy;
+
+class Old {}
+`,
+	"vendor/acme/lib/composer.json": `{"name": "acme/lib"}` + "\n",
+	"vendor/acme/lib/src/X.php": `<?php
+
+namespace Acme\Lib;
+
+use Shop\Cart;
+
+class X
+{
+    public function put(Cart $c): void
+    {
+        $c->add('x');
+    }
+}
+`,
+}
+
+// newFixture writes files into a fresh directory, makes it the current one and isolates the user cache and config.
+func newFixture(t *testing.T, files map[string]string) string {
+	t.Helper()
+	cache := t.TempDir()
+	for _, name := range []string{"HOME", "XDG_CACHE_HOME", "LOCALAPPDATA", "XDG_CONFIG_HOME", "AppData"} {
+		t.Setenv(name, cache)
+	}
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	for name, text := range files {
+		path := filepath.Join(dir, filepath.FromSlash(name))
+		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+		require.NoError(t, os.WriteFile(path, []byte(text), 0o644))
+	}
+	t.Chdir(dir)
+	return dir
+}
+
+var (
+	phpItemsAddDecl = at("src/Shop/Items.php", 8, "    /** Adds an item. */") +
+		at("src/Shop/Items.php", 9, "    public function add(string $name): void")
+	phpCartDecl = at("src/Shop/Cart.php", 5, "/** Shopping cart. */") +
+		at("src/Shop/Cart.php", 6, "class Cart")
+	phpCartItemsDecl = at("src/Shop/Cart.php", 10, "    /** Cart items. */") +
+		at("src/Shop/Cart.php", 11, "    public Items $items;")
+	phpCartAddDecl = at("src/Shop/Cart.php", 13, "    /** Adds an item to the cart. */") +
+		at("src/Shop/Cart.php", 14, "    public function add(string $name): void")
+	phpSaveUse  = at("src/Shop/Cart.php", 21, "        $s->save($this);")
+	phpMemSave  = at("src/Shop/Store.php", 17, "    public function save(Cart $c): void {}")
+	phpDiskSave = at("src/Shop/Store.php", 22, "    public function save(Cart $c): void {}")
+)
+
+func TestPHPDef(t *testing.T) {
+	newFixture(t, phpShop)
+	tests := []struct {
+		name     string
+		args     []string
+		body     bool
+		out      string
+		errs     string
+		answered bool
+	}{
+		{name: "receiver chain", args: []string{"src/Shop/Cart.php:16", "$this->items->add"},
+			out: "src/Shop/Cart.php:16 $this->items->add\n" + phpItemsAddDecl, answered: true},
+		{name: "class and method by name", args: []string{"Cart::add"},
+			out: "Cart::add\n" + phpCartAddDecl, answered: true},
+		{name: "namespaced class", args: []string{`Shop\Cart`},
+			out: `Shop\Cart` + "\n" + phpCartDecl, answered: true},
+		{name: "property with dollar sign", args: []string{"Cart::$items"},
+			out: "Cart::$items\n" + phpCartItemsDecl, answered: true},
+		{name: "property without dollar sign", args: []string{"Cart::items"},
+			out: "Cart::items\n" + phpCartItemsDecl, answered: true},
+		{name: "vendor file uses project root, not package composer.json", args: []string{"vendor/acme/lib/src/X.php:11", "$c->add"},
+			out: "vendor/acme/lib/src/X.php:11 $c->add\n" + phpCartAddDecl, answered: true},
+		{name: "catnipignore hides Legacy class", args: []string{"Old"},
+			out: "Old\n", errs: "Old: no declaration found\n"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			qs, err := nav.Parse("def", tt.args)
+			require.NoError(t, err)
+			cwd, err := os.Getwd()
+			require.NoError(t, err)
+			n := nav.New(cwd)
+			var out, errs bytes.Buffer
+
+			answered := n.Def(qs, tt.body, &out, &errs)
+
+			require.NoError(t, n.Close())
+			assert.Equal(t, tt.out, out.String())
+			assert.Equal(t, tt.errs, errs.String())
+			assert.Equal(t, tt.answered, answered)
+		})
+	}
+}
+
+func TestPHPDefStub(t *testing.T) {
+	newFixture(t, phpShop)
+	qs, err := nav.Parse("def", []string{"array_map"})
+	require.NoError(t, err)
+	cwd, err := os.Getwd()
+	require.NoError(t, err)
+	n := nav.New(cwd)
+	var out, errs bytes.Buffer
+
+	answered := n.Def(qs, false, &out, &errs)
+
+	require.NoError(t, n.Close())
+	assert.True(t, answered, errs.String())
+	assert.Regexp(t, `^array_map\n(/|[A-Z]:\\).+[/\\]php-stubs[/\\].+\.php:\d+#[0-9a-f]{4}: `, out.String())
+}
+
+func TestPHPRef(t *testing.T) {
+	newFixture(t, phpShop)
+	tests := []struct {
+		name     string
+		args     []string
+		limit    int
+		out      string
+		errs     string
+		answered bool
+	}{
+		{name: "interface method uses and implementations", args: []string{"Store::save"}, limit: 60,
+			out: "Store::save\n" + phpSaveUse + "implementations:\n" + phpMemSave + phpDiskSave, answered: true},
+		{name: "limit keeps one line per group first", args: []string{"Store::save"}, limit: 2,
+			out: "Store::save\n" + phpSaveUse + "implementations:\n" + phpMemSave + "1 more lines in 1 files\n", answered: true},
+		{name: "vendor use printed relative", args: []string{"Cart::add"}, limit: 60,
+			out: "Cart::add\n" + at("vendor/acme/lib/src/X.php", 11, "        $c->add('x');"), answered: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			qs, err := nav.Parse("ref", tt.args)
+			require.NoError(t, err)
+			cwd, err := os.Getwd()
+			require.NoError(t, err)
+			n := nav.New(cwd)
+			var out, errs bytes.Buffer
+
+			answered := n.Ref(qs, tt.limit, &out, &errs)
+
+			require.NoError(t, n.Close())
+			assert.Equal(t, tt.out, out.String())
+			assert.Equal(t, tt.errs, errs.String())
+			assert.Equal(t, tt.answered, answered)
+		})
+	}
+}
+
+func TestPHPShow(t *testing.T) {
+	newFixture(t, phpShop)
+	tests := []struct {
+		name    string
+		target  view.Target
+		outline bool
+		want    []view.Target
+		err     string
+	}{
+		{name: "class and method", target: view.Target{Path: "src/Shop/Cart.php", Symbol: "Cart::add"},
+			want: []view.Target{{Path: "src/Shop/Cart.php", From: 13, To: 17}}},
+		{name: "bare method name", target: view.Target{Path: "src/Shop/Cart.php", Symbol: "add"},
+			want: []view.Target{{Path: "src/Shop/Cart.php", From: 13, To: 17}}},
+		{name: "property with dollar", target: view.Target{Path: "src/Shop/Cart.php", Symbol: "Cart::$items"},
+			want: []view.Target{{Path: "src/Shop/Cart.php", From: 10, To: 11}}},
+		{name: "property without dollar", target: view.Target{Path: "src/Shop/Cart.php", Symbol: "Cart::items"},
+			want: []view.Target{{Path: "src/Shop/Cart.php", From: 10, To: 11}}},
+		{name: "outline includes properties", target: view.Target{Path: "src/Shop/Cart.php"}, outline: true,
+			want: []view.Target{
+				{Path: "src/Shop/Cart.php", From: 6, To: 6},
+				{Path: "src/Shop/Cart.php", From: 11, To: 11},
+				{Path: "src/Shop/Cart.php", From: 14, To: 14},
+				{Path: "src/Shop/Cart.php", From: 19, To: 19},
+			}},
+		{name: "missing symbol", target: view.Target{Path: "src/Shop/Cart.php", Symbol: "missing"},
+			err: `no symbol "missing" in src/Shop/Cart.php; catnip show src/Shop/Cart.php --outline lists its declarations`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cwd, err := os.Getwd()
+			require.NoError(t, err)
+			n := nav.New(cwd)
+
+			got, err := n.Show(tt.target, tt.outline)
+
+			require.NoError(t, n.Close())
+			assert.Equal(t, tt.err, errText(err))
+			assert.Equal(t, tt.want, got)
+		})
+	}
+}
+
+func TestPHPRenameUnsupported(t *testing.T) {
+	dir := newFixture(t, phpShop)
+	qs, err := nav.Parse("rename", []string{"src/Shop/Cart.php:16", "$this->items->add"})
+	require.NoError(t, err)
+	n := nav.New(dir)
+	var out, errs bytes.Buffer
+
+	code := n.Rename(qs[0], "put", false, &out, &errs)
+
+	require.NoError(t, n.Close())
+	assert.Equal(t, 1, code)
+	assert.Empty(t, out.String())
+	assert.Contains(t, errs.String(), "not supported")
+	assert.Contains(t, errs.String(), "nothing written")
+}
+
+func TestBareNameGoFirst(t *testing.T) {
+	dir := newFixture(t, map[string]string{
+		"go.mod":        "module example.com/mix\n\ngo 1.26\n",
+		"mix.go":        "package mix\n\nfunc Cart() {}\n",
+		"composer.json": "{}\n",
+		"Cart.php":      "<?php\n\nclass Cart {}\n",
+	})
+	qs, err := nav.Parse("def", []string{"Cart"})
+	require.NoError(t, err)
+	n := nav.New(dir)
+	var out, errs bytes.Buffer
+
+	answered := n.Def(qs, false, &out, &errs)
+
+	require.NoError(t, n.Close())
+	assert.True(t, answered, errs.String())
+	assert.Equal(t, "Cart\n"+at("mix.go", 3, "func Cart() {}")+at("Cart.php", 3, "class Cart {}"), out.String())
+}
+
+func TestGoGitRepoSkipsPHP(t *testing.T) {
+	dir := newFixture(t, map[string]string{
+		".git/HEAD":         "ref: refs/heads/main\n",
+		".git/objects/keep": "",
+		".git/refs/keep":    "",
+		"go.mod":            "module example.com/onlygo\n\ngo 1.26\n",
+		"onlygo.go":         "package onlygo\n\nfunc Hash(s string) string { return s }\n\nfunc Read() string { return Hash(\"a\") }\n\nfunc Use() string { return Read() }\n",
+	})
+	tests := []struct {
+		name     string
+		cmd      string
+		args     []string
+		out      string
+		errs     string
+		answered bool
+	}{
+		{name: "def Hash answers Go only", cmd: "def", args: []string{"Hash"},
+			out: "Hash\n" + at("onlygo.go", 3, `func Hash(s string) string { return s }`), answered: true},
+		{name: "ref Read answers Go only", cmd: "ref", args: []string{"Read"},
+			out: "Read\n" + at("onlygo.go", 7, `func Use() string { return Read() }`), answered: true},
+		{name: "PHP qualified name without composer.json fails", cmd: "def", args: []string{"Cart::add"},
+			out: "Cart::add\n", errs: "Cart::add: no composer.json in " + dir + " or above\n"},
+		{name: "PHP namespaced name without composer.json fails", cmd: "def", args: []string{`Shop\Cart`},
+			out: `Shop\Cart` + "\n", errs: `Shop\Cart: no composer.json in ` + dir + " or above\n"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			qs, err := nav.Parse(tt.cmd, tt.args)
+			require.NoError(t, err)
+			n := nav.New(dir)
+			var out, errs bytes.Buffer
+
+			var answered bool
+			if tt.cmd == "def" {
+				answered = n.Def(qs, false, &out, &errs)
+			} else {
+				answered = n.Ref(qs, 60, &out, &errs)
+			}
+
+			require.NoError(t, n.Close())
+			assert.Equal(t, tt.out, out.String())
+			assert.Equal(t, tt.errs, errs.String())
+			assert.Equal(t, tt.answered, answered)
+		})
+	}
+
+	// Verify the PHP index was never opened: cache.sqlite holds no php1_files table.
+	cacheDir, err := os.UserCacheDir()
+	require.NoError(t, err)
+	dbPath := filepath.Join(cacheDir, "agent-lsp", "cache.sqlite")
+	require.FileExists(t, dbPath)
+	db, err := sql.Open("sqlite", dbPath)
+	require.NoError(t, err)
+	defer db.Close()
+	var n int
+	require.NoError(t, db.QueryRow(`SELECT count(*) FROM sqlite_master WHERE name = 'php1_files'`).Scan(&n))
+	assert.Equal(t, 0, n, "PHP index must not be opened for a Go git repo without composer.json")
+}
+
+func TestPHPGitOnlyFileRoot(t *testing.T) {
+	dir := newFixture(t, map[string]string{
+		".git/HEAD":         "ref: refs/heads/main\n",
+		".git/objects/keep": "",
+		".git/refs/keep":    "",
+		"index.php":         "<?php\n\nfunction greet(): void {}\n\ngreet();\n",
+	})
+	qs, err := nav.Parse("def", []string{"index.php:5", "greet"})
+	require.NoError(t, err)
+	n := nav.New(dir)
+	var out, errs bytes.Buffer
+
+	answered := n.Def(qs, false, &out, &errs)
+
+	require.NoError(t, n.Close())
+	assert.True(t, answered, errs.String())
+	assert.Equal(t, "index.php:5 greet\n"+at("index.php", 3, "function greet(): void {}"), out.String())
+}
+
+func TestPHPCustomVendorDir(t *testing.T) {
+	dir := newFixture(t, map[string]string{
+		"composer.json":                   `{"config": {"vendor-dir": "libs/php"}}` + "\n",
+		"src/App.php":                     "<?php\n\nclass App { public function run(): void {} }\n",
+		"libs/php/acme/pkg/composer.json": `{"name": "acme/pkg"}` + "\n",
+		"libs/php/acme/pkg/src/Call.php":  "<?php\n\nfunction f(App $a): void { $a->run(); }\n",
+	})
+	qs, err := nav.Parse("def", []string{"libs/php/acme/pkg/src/Call.php:3", "$a->run"})
+	require.NoError(t, err)
+	n := nav.New(dir)
+	var out, errs bytes.Buffer
+
+	answered := n.Def(qs, false, &out, &errs)
+
+	require.NoError(t, n.Close())
+	assert.True(t, answered, errs.String())
+	assert.Equal(t, "libs/php/acme/pkg/src/Call.php:3 $a->run\n"+at("src/App.php", 3, "class App { public function run(): void {} }"), out.String())
+}
+
+func TestPHPBrokenComposerJSON(t *testing.T) {
+	dir := newFixture(t, map[string]string{
+		"composer.json":                 "{\n",
+		"vendor/acme/lib/composer.json": "{}\n",
+		"vendor/acme/lib/src/X.php":     "<?php\n\nclass X {}\n",
+	})
+	qs, err := nav.Parse("def", []string{"vendor/acme/lib/src/X.php:3", "X"})
+	require.NoError(t, err)
+	n := nav.New(dir)
+	var out, errs bytes.Buffer
+
+	answered := n.Def(qs, false, &out, &errs)
+
+	require.NoError(t, n.Close())
+	assert.False(t, answered)
+	assert.Contains(t, errs.String(), "composer.json")
+}

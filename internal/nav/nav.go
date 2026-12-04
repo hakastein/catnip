@@ -5,11 +5,15 @@
 package nav
 
 import (
+	"bytes"
 	"cmp"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -20,6 +24,7 @@ import (
 
 	agentlsp "github.com/hakastein/agent-lsp"
 	"github.com/hakastein/agent-lsp/golang"
+	"github.com/hakastein/agent-lsp/php"
 
 	"github.com/hakastein/catnip/internal/check"
 	"github.com/hakastein/catnip/internal/config"
@@ -94,22 +99,57 @@ func position(s string) (Question, error) {
 	return Question{Path: t.Path, Line: t.Line, Column: t.Column, Hash: t.Hash}, nil
 }
 
-// Navigator answers questions from the directory cwd; it keeps one provider open, for the root of the last question.
-type Navigator struct {
-	cwd  string
+// language binds a file extension to its root discovery and agent-lsp index opener.
+type language struct {
+	name     string                              // "Go", "PHP": in errors
+	ext      string                              // ".go", ".php"
+	fileRoot func(dir string) (string, error)    // root for a question with a file
+	nameRoot func(dir string) (string, error)    // root for a name without a position
+	open     func(root string) (provider, error) // opens the language's index for root
+}
+
+var (
+	goLang = language{
+		name:     "Go",
+		ext:      ".go",
+		fileRoot: goRoot,
+		nameRoot: goRoot,
+		open:     func(root string) (provider, error) { return golang.Open(root, nil) },
+	}
+	phpLang = language{
+		name:     "PHP",
+		ext:      ".php",
+		fileRoot: phpFileRoot,
+		nameRoot: composerRoot,
+		open:     openPHP,
+	}
+	languages = []language{goLang, phpLang} // order is the order of answers by name: Go first
+)
+
+// openIndex is a language provider open for one root.
+type openIndex struct {
 	root string
 	ix   provider
+}
+
+// Navigator answers questions from the directory cwd; it keeps at most one provider open per language, for the root
+// of the last question of that language.
+type Navigator struct {
+	cwd  string
+	open map[string]openIndex
 }
 
 // New is a Navigator in cwd, an absolute directory: names are looked up in its code and paths print relative to it.
 func New(cwd string) *Navigator { return &Navigator{cwd: cwd} }
 
-// Close closes the open provider.
+// Close closes every open provider.
 func (n *Navigator) Close() error {
-	if n.ix == nil {
-		return nil
+	var err error
+	for name, o := range n.open {
+		err = errors.Join(err, o.ix.Close())
+		delete(n.open, name)
 	}
-	return n.ix.Close()
+	return err
 }
 
 // Def answers the questions in order. Each answer is a block: the question, then the lines of its declarations
@@ -149,22 +189,30 @@ func (n *Navigator) answer(qs []Question, out, errw io.Writer, answer func(Quest
 }
 
 func (n *Navigator) def(q Question, body bool) (string, error) {
-	var decls []agentlsp.Declaration
+	type decl struct {
+		ix provider
+		agentlsp.Declaration
+	}
+	var decls []decl
 	if q.Name != "" {
-		_, syms, err := n.symbols(q.Name)
+		syms, err := n.symbols(q.Name)
 		if err != nil {
 			return "", err
 		}
 		for _, s := range syms {
-			decls = append(decls, s.Declaration)
+			decls = append(decls, decl{s.ix, s.Declaration})
 		}
 	} else {
 		ix, pos, err := n.at(q)
 		if err != nil {
 			return "", err
 		}
-		if decls, err = ix.Definition(pos); err != nil {
+		ds, err := ix.Definition(pos)
+		if err != nil {
 			return "", err
+		}
+		for _, d := range ds {
+			decls = append(decls, decl{ix, d})
 		}
 	}
 	if len(decls) == 0 {
@@ -172,13 +220,13 @@ func (n *Navigator) def(q Question, body bool) (string, error) {
 	}
 	var b strings.Builder
 	for _, d := range decls {
-		from, to := declLines(d, body)
+		from, to := declLines(d.Declaration, body)
 		lines, err := source(d.File)
 		if err != nil {
 			return "", err
 		}
 		for l := from; l <= to; l++ {
-			n.line(&b, d.File, lines, l)
+			n.line(&b, d.ix, d.File, lines, l)
 		}
 	}
 	return b.String(), nil
@@ -189,8 +237,8 @@ func (n *Navigator) ref(q Question, limit int) (string, error) {
 	var pos agentlsp.Position
 	var err error
 	if q.Name != "" {
-		var syms []agentlsp.Symbol
-		if ix, syms, err = n.symbols(q.Name); err != nil {
+		syms, err := n.symbols(q.Name)
+		if err != nil {
 			return "", err
 		}
 		switch {
@@ -204,10 +252,11 @@ func (n *Navigator) ref(q Question, limit int) (string, error) {
 				if err != nil {
 					return "", err
 				}
-				n.line(&b, s.File, lines, s.Line)
+				n.line(&b, s.ix, s.File, lines, s.Line)
 			}
 			return "", errors.New(strings.TrimSuffix(b.String(), "\n"))
 		}
+		ix = syms[0].ix
 		pos = agentlsp.Position{File: syms[0].File, Line: syms[0].Line, Column: syms[0].Column}
 	} else if ix, pos, err = n.at(q); err != nil {
 		return "", err
@@ -255,7 +304,7 @@ func (n *Navigator) ref(q Question, limit int) (string, error) {
 				return "", err
 			}
 			for _, l := range f.lines[:shown[f]] {
-				n.line(&b, f.path, lines, l)
+				n.line(&b, ix, f.path, lines, l)
 			}
 		}
 		if left > 0 {
@@ -362,7 +411,7 @@ func (n *Navigator) renamed(q Question, name string) ([]renaming, error) {
 	for i, j := 0, 0; i < len(r.Edits); i = j { // the edits come by file
 		for j = i; j < len(r.Edits) && r.Edits[j].File == r.Edits[i].File; j++ {
 		}
-		path := n.rel(r.Edits[i].File)
+		path := n.rel(ix, r.Edits[i].File)
 		before, err := os.ReadFile(path)
 		if err != nil {
 			return nil, err
@@ -401,41 +450,105 @@ func apply(path string, raw []byte, edits []agentlsp.Edit, old string) ([]byte, 
 	return append(out, raw[at:]...), nil
 }
 
-// symbols is the declarations named name in the code of the root of the current directory, with its provider.
-func (n *Navigator) symbols(name string) (provider, []agentlsp.Symbol, error) {
-	ix, err := n.open(n.cwd) // shortcut: names are looked up in Go code only; PHP adds a way to choose
-	if err != nil {
-		return nil, nil, err
+// symbol is a Symbol together with the provider that answered it.
+type symbol struct {
+	ix provider
+	agentlsp.Symbol
+}
+
+// symbols is the declarations named name in the project roots found above cwd, Go first.
+func (n *Navigator) symbols(name string) ([]symbol, error) {
+	var langs []language
+	switch {
+	case strings.Contains(name, "::") || strings.Contains(name, `\`):
+		langs = []language{phpLang}
+	case strings.Contains(name, "."):
+		langs = []language{goLang}
+	default:
+		langs = languages
 	}
-	syms, err := ix.Symbols(name)
-	return ix, syms, err
+	var out []symbol
+	var rootErrs []error
+	opened := 0
+	for _, l := range langs {
+		root, err := l.nameRoot(n.cwd)
+		if err != nil {
+			if errors.As(err, new(noRootError)) {
+				rootErrs = append(rootErrs, err)
+				continue
+			}
+			return nil, err
+		}
+		opened++
+		ix, err := n.openRoot(l, root)
+		if err != nil {
+			return nil, err
+		}
+		q := name
+		if l.name == phpLang.name {
+			q = phpSymbolName(name)
+		}
+		syms, err := ix.Symbols(q)
+		if err != nil {
+			return nil, err
+		}
+		for _, s := range syms {
+			out = append(out, symbol{ix: ix, Symbol: s})
+		}
+	}
+	if opened == 0 {
+		if len(rootErrs) == 1 {
+			return nil, rootErrs[0]
+		}
+		return nil, fmt.Errorf("no Go or PHP project root in %s or above", n.cwd)
+	}
+	return out, nil
+}
+
+// phpSymbolName strips a leading "$" from the member part after "::" (Cart::$items -> Cart::items), since agent-lsp
+// names PHP properties without "$".
+func phpSymbolName(name string) string {
+	if cls, member, found := strings.Cut(name, "::"); found {
+		return cls + "::" + strings.TrimPrefix(member, "$")
+	}
+	return name
 }
 
 // at is the position of the question's expression and the provider of its file.
 func (n *Navigator) at(q Question) (provider, agentlsp.Position, error) {
-	if err := goFile(q.Path); err != nil {
+	l, err := languageOf(q.Path)
+	if err != nil {
 		return nil, agentlsp.Position{}, err
 	}
 	pos, err := locate(q)
 	if err != nil {
 		return nil, pos, err
 	}
-	ix, err := n.open(filepath.Dir(pos.File))
+	root, err := l.fileRoot(filepath.Dir(pos.File))
+	if err != nil {
+		return nil, pos, err
+	}
+	ix, err := n.openRoot(l, root)
 	return ix, pos, err
 }
 
 // Show is what show prints for t, a target with a Symbol, or the whole file with outline: the declarations named
-// t.Symbol in the Go file (Func, Type, Type.Method, Type.Field), each from its doc comment to its end, or the line
-// of each declaration in the file.
+// t.Symbol in the file (Go: Func, Type, Type.Method, Type.Field; PHP: Name, Class::Name, Class::$Name), each from
+// its doc comment to its end, or the line of each declaration in the file.
 func (n *Navigator) Show(t view.Target, outline bool) ([]view.Target, error) {
-	if err := goFile(t.Path); err != nil {
+	l, err := languageOf(t.Path)
+	if err != nil {
 		return nil, err
 	}
 	path, err := filepath.Abs(t.Path)
 	if err != nil {
 		return nil, err
 	}
-	ix, err := n.open(filepath.Dir(path))
+	root, err := l.fileRoot(filepath.Dir(path))
+	if err != nil {
+		return nil, err
+	}
+	ix, err := n.openRoot(l, root)
 	if err != nil {
 		return nil, err
 	}
@@ -443,12 +556,16 @@ func (n *Navigator) Show(t view.Target, outline bool) ([]view.Target, error) {
 	if err != nil {
 		return nil, err
 	}
+	sep, want := ".", t.Symbol
+	if l.name == phpLang.name {
+		sep, want = "::", phpSymbolName(t.Symbol)
+	}
 	var ts []view.Target
 	for _, s := range syms {
 		switch {
 		case outline && (len(ts) == 0 || ts[len(ts)-1].From != s.Line): // names declared on one line share it
 			ts = append(ts, view.Target{Path: t.Path, From: s.Line, To: s.Line})
-		case !outline && (t.Symbol == s.Name || t.Symbol == s.Container+"."+s.Name):
+		case !outline && (want == s.Name || s.Container != "" && want == s.Container+sep+s.Name):
 			from, to := declLines(s.Declaration, true)
 			ts = append(ts, view.Target{Path: t.Path, From: from, To: to})
 		}
@@ -459,35 +576,69 @@ func (n *Navigator) Show(t view.Target, outline bool) ([]view.Target, error) {
 	return ts, nil
 }
 
-// goFile fails for a path that is not of a Go file, the only language navigation knows.
-func goFile(path string) error {
-	if ext := filepath.Ext(path); ext != ".go" {
-		return fmt.Errorf("no navigation in %q files: catnip knows Go (.go)", ext)
+// languageOf is the language of path by its extension.
+func languageOf(path string) (language, error) {
+	ext := filepath.Ext(path)
+	for _, l := range languages {
+		if l.ext == ext {
+			return l, nil
+		}
 	}
-	return nil
+	names := make([]string, len(languages))
+	for i, l := range languages {
+		names[i] = fmt.Sprintf("%s (%s)", l.name, l.ext)
+	}
+	return language{}, fmt.Errorf("no navigation in %q files: catnip knows %s", ext, strings.Join(names, ", "))
 }
 
-// open is the Go provider of the root of dir; a provider of another root is closed first, as a process has one Go
-// index open at a time.
-func (n *Navigator) open(dir string) (provider, error) {
-	root, err := goRoot(dir)
+// openRoot is the provider of language l for root; a provider of l for another root is closed first, as a process
+// has one Go index open at a time.
+func (n *Navigator) openRoot(l language, root string) (provider, error) {
+	if o, ok := n.open[l.name]; ok {
+		if o.root == root {
+			return o.ix, nil
+		}
+		delete(n.open, l.name)
+		if err := o.ix.Close(); err != nil {
+			return nil, err
+		}
+	}
+	ix, err := l.open(root)
 	if err != nil {
 		return nil, err
 	}
-	if root == n.root {
-		return n.ix, nil
+	if n.open == nil {
+		n.open = map[string]openIndex{}
 	}
-	if err := n.Close(); err != nil {
-		return nil, err
-	}
-	n.ix, n.root = nil, ""
-	ix, err := golang.Open(root, nil)
-	if err != nil {
-		return nil, err
-	}
-	n.ix, n.root = ix, root
+	n.open[l.name] = openIndex{root: root, ix: ix}
 	return ix, nil
 }
+
+// openPHP opens the PHP index for root with extra gitignore rules from root/.catnipignore when it exists.
+func openPHP(root string) (provider, error) {
+	ignore, err := readIgnore(filepath.Join(root, ".catnipignore"))
+	if err != nil {
+		return nil, err
+	}
+	return php.Open(root, ignore, nil)
+}
+
+func readIgnore(path string) ([]string, error) {
+	data, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	text := strings.TrimPrefix(string(data), "\xef\xbb\xbf")
+	return strings.Split(text, "\n"), nil
+}
+
+// noRootError says that no project root of a language was found above a directory.
+type noRootError struct{ msg string }
+
+func (e noRootError) Error() string { return e.msg }
 
 // goRoot is the directory of the go.work nearest above dir, or else of the nearest go.mod, as the go command finds
 // them. shortcut: the GOWORK variable is not read; read it when a go.work has to be skipped.
@@ -505,9 +656,134 @@ func goRoot(dir string) (string, error) {
 		}
 	}
 	if mod == "" {
-		return "", fmt.Errorf("no go.mod or go.work in %s or above", dir)
+		return "", noRootError{fmt.Sprintf("no go.mod or go.work in %s or above", dir)}
 	}
 	return mod, nil
+}
+
+// phpFileRoot is the PHP root of a file in dir: the nearest composer.json above dir, or else the nearest .git,
+// skipping any candidate inside the Composer vendor directory of a project above it.
+func phpFileRoot(dir string) (string, error) { return phpRoot(dir, true) }
+
+// composerRoot is the nearest composer.json above dir, skipping any inside the Composer vendor directory of a
+// project above it. Name queries without a file require composer.json, since .git does not identify PHP.
+func composerRoot(dir string) (string, error) { return phpRoot(dir, false) }
+
+func phpRoot(dir string, allowGit bool) (string, error) {
+	var dirs []string
+	var hasComposer, hasGit []bool
+	for d := dir; ; d = filepath.Dir(d) {
+		dirs = append(dirs, d)
+		hasComposer = append(hasComposer, exists(filepath.Join(d, "composer.json")))
+		hasGit = append(hasGit, exists(filepath.Join(d, ".git")))
+		if filepath.Dir(d) == d {
+			break
+		}
+	}
+	inHigherVendor := func(i int) (bool, error) {
+		for j := i + 1; j < len(dirs); j++ {
+			if !hasComposer[j] && !hasGit[j] {
+				continue
+			}
+			vd, err := composerVendorDir(dirs[j])
+			if err != nil {
+				return false, err
+			}
+			if vd != "" && withinDir(filepath.Join(dirs[j], filepath.FromSlash(vd)), dirs[i]) {
+				return true, nil
+			}
+		}
+		return false, nil
+	}
+	for i, d := range dirs {
+		if !hasComposer[i] {
+			continue
+		}
+		skip, err := inHigherVendor(i)
+		if err != nil {
+			return "", err
+		}
+		if !skip {
+			return d, nil
+		}
+	}
+	if allowGit {
+		for i, d := range dirs {
+			if !hasGit[i] {
+				continue
+			}
+			skip, err := inHigherVendor(i)
+			if err != nil {
+				return "", err
+			}
+			if !skip {
+				return d, nil
+			}
+		}
+		return "", noRootError{fmt.Sprintf("no composer.json or .git in %s or above", dir)}
+	}
+	return "", noRootError{fmt.Sprintf("no composer.json in %s or above", dir)}
+}
+
+// composerVendorDir reads config.vendor-dir from root/composer.json. Without composer.json it defaults to "vendor";
+// an absolute path or one outside root disables the rule ("").
+func composerVendorDir(root string) (string, error) {
+	p := filepath.Join(root, "composer.json")
+	data, err := os.ReadFile(p)
+	if errors.Is(err, fs.ErrNotExist) {
+		return "vendor", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	var doc map[string]json.RawMessage
+	if err := json.Unmarshal(data, &doc); err != nil {
+		return "", fmt.Errorf("php: %s: %w", p, err)
+	}
+	if doc == nil {
+		return "", fmt.Errorf("php: %s: expected a JSON object", p)
+	}
+	rawCfg, ok := doc["config"]
+	if !ok {
+		return "vendor", nil
+	}
+	var cfg map[string]json.RawMessage
+	if err := json.Unmarshal(rawCfg, &cfg); err != nil {
+		return "", fmt.Errorf("php: %s: config: %w", p, err)
+	}
+	if cfg == nil {
+		return "", fmt.Errorf("php: %s: config: expected a JSON object", p)
+	}
+	rawDir, ok := cfg["vendor-dir"]
+	if !ok {
+		return "vendor", nil
+	}
+	trimmed := bytes.TrimSpace(rawDir)
+	if len(trimmed) == 0 || trimmed[0] != '"' {
+		return "", fmt.Errorf("php: %s: config.vendor-dir: expected a string", p)
+	}
+	var dir string
+	if err := json.Unmarshal(trimmed, &dir); err != nil {
+		return "", fmt.Errorf("php: %s: config.vendor-dir: %w", p, err)
+	}
+	return normalizeVendorDir(dir), nil
+}
+
+func normalizeVendorDir(dir string) string {
+	if dir == "" || filepath.IsAbs(dir) || strings.HasPrefix(dir, "/") || strings.HasPrefix(dir, `\`) ||
+		(len(dir) >= 2 && (dir[0] >= 'a' && dir[0] <= 'z' || dir[0] >= 'A' && dir[0] <= 'Z') && dir[1] == ':') {
+		return ""
+	}
+	clean := path.Clean(strings.ReplaceAll(dir, `\`, "/"))
+	if clean == "." || clean == ".." || strings.HasPrefix(clean, "../") {
+		return ""
+	}
+	return clean
+}
+
+func withinDir(base, target string) bool {
+	rel, err := filepath.Rel(base, target)
+	return err == nil && filepath.IsLocal(rel)
 }
 
 func exists(path string) bool {
@@ -592,8 +868,8 @@ func source(path string) ([]string, error) {
 }
 
 // line writes line l of the file at path, given its lines, as <path>:<l>#<hash>: <text>.
-func (n *Navigator) line(b *strings.Builder, path string, lines []string, l int) {
-	fmt.Fprintf(b, "%s:%d#%s: %s\n", n.rel(path), l, edit.Hash(lines[l-1]), lines[l-1])
+func (n *Navigator) line(b *strings.Builder, ix provider, path string, lines []string, l int) {
+	fmt.Fprintf(b, "%s:%d#%s: %s\n", n.rel(ix, path), l, edit.Hash(lines[l-1]), lines[l-1])
 }
 
 // declLines is the lines of d: from its doc comment to the end of its signature, with body to its end.
@@ -609,10 +885,10 @@ func declLines(d agentlsp.Declaration, body bool) (from, to int) {
 }
 
 // rel is path as an answer prints it: relative to the directory of the navigator for a file of the project (the
-// root, the modules of its go.work and its vendor directory, by the Origin of the open provider), otherwise absolute,
-// as in the standard library, the module cache or on another drive.
-func (n *Navigator) rel(path string) string {
-	if o := n.ix.Origin(path); o == agentlsp.OriginRoot || o == agentlsp.OriginVendor {
+// root, the modules of its go.work and its vendor directory, by the Origin of ix), otherwise absolute, as in the
+// standard library, PHP stubs, the module cache or on another drive.
+func (n *Navigator) rel(ix provider, path string) string {
+	if o := ix.Origin(path); o == agentlsp.OriginRoot || o == agentlsp.OriginVendor {
 		if r, err := filepath.Rel(n.cwd, path); err == nil {
 			return r
 		}
