@@ -108,6 +108,7 @@ type language struct {
 	open     func(root string) (provider, error)                            // opens the language's index for root
 	lookup   func(ix provider, name string) ([]agentlsp.Symbol, error)      // resolves a name query via Symbols
 	show     func(ix provider, file, sym string) ([]agentlsp.Symbol, error) // resolves show <file>::<sym>
+	sameText func(a, b string) bool                                         // compares replaced text in Rename
 }
 
 var (
@@ -119,6 +120,7 @@ var (
 		open:     func(root string) (provider, error) { return golang.Open(root, nil) },
 		lookup:   goLookup,
 		show:     goShow,
+		sameText: func(a, b string) bool { return a == b },
 	}
 	phpLang = language{
 		name:     "PHP",
@@ -128,6 +130,7 @@ var (
 		open:     openPHP,
 		lookup:   phpLookup,
 		show:     phpShow,
+		sameText: strings.EqualFold,
 	}
 	languages = []language{goLang, phpLang} // order is the order of answers by name: Go first
 )
@@ -209,7 +212,7 @@ func (n *Navigator) def(q Question, body bool) (string, error) {
 			decls = append(decls, decl{s.ix, s.Declaration})
 		}
 	} else {
-		ix, pos, err := n.at(q)
+		_, ix, pos, err := n.at(q)
 		if err != nil {
 			return "", err
 		}
@@ -264,7 +267,7 @@ func (n *Navigator) ref(q Question, limit int) (string, error) {
 		}
 		ix = syms[0].ix
 		pos = agentlsp.Position{File: syms[0].File, Line: syms[0].Line, Column: syms[0].Column}
-	} else if ix, pos, err = n.at(q); err != nil {
+	} else if _, ix, pos, err = n.at(q); err != nil {
 		return "", err
 	}
 	refs, err := ix.References(pos)
@@ -400,7 +403,7 @@ type renaming struct {
 
 // renamed is the files that renaming the symbol of q to name changes, by the edits of the provider.
 func (n *Navigator) renamed(q Question, name string) ([]renaming, error) {
-	ix, pos, err := n.at(q)
+	l, ix, pos, err := n.at(q)
 	if err != nil {
 		return nil, err
 	}
@@ -411,9 +414,14 @@ func (n *Navigator) renamed(q Question, name string) ([]renaming, error) {
 	if len(r.Edits) == 0 {
 		return nil, errors.New("no symbol to rename")
 	}
-	w := lastWord(q.Expr)
-	old := q.Expr[w[0]:w[1]]
-	var files []renaming
+	type fileEdits struct {
+		file   string
+		path   string
+		before []byte
+		starts []int
+		edits  []agentlsp.Edit
+	}
+	var groups []fileEdits
 	for i, j := 0, 0; i < len(r.Edits); i = j { // the edits come by file
 		for j = i; j < len(r.Edits) && r.Edits[j].File == r.Edits[i].File; j++ {
 		}
@@ -422,38 +430,101 @@ func (n *Navigator) renamed(q Question, name string) ([]renaming, error) {
 		if err != nil {
 			return nil, err
 		}
-		after, err := apply(path, before, r.Edits[i:j], old)
+		groups = append(groups, fileEdits{
+			file:   r.Edits[i].File,
+			path:   path,
+			before: before,
+			starts: lineStarts(before),
+			edits:  r.Edits[i:j],
+		})
+	}
+	anchor := groups[0]
+	cleanPos := filepath.Clean(pos.File)
+	for _, g := range groups {
+		if filepath.Clean(g.file) == cleanPos {
+			anchor = g
+			break
+		}
+	}
+	e0 := anchor.edits[0]
+	start, end, ok := editSpan(anchor.before, anchor.starts, e0)
+	var old string
+	if ok {
+		old = string(anchor.before[start:end])
+	}
+	if !ok || !isWordText(old) {
+		w := lastWord(q.Expr)
+		return nil, fmt.Errorf("%s:%d:%d: %q is not there; the file changed after it was read", anchor.path, e0.Line, e0.Column, q.Expr[w[0]:w[1]])
+	}
+	files := make([]renaming, 0, len(groups))
+	for _, g := range groups {
+		after, err := apply(g.path, g.before, g.starts, g.edits, old, l.sameText)
 		if err != nil {
 			return nil, err
 		}
-		files = append(files, renaming{path, before, after})
+		files = append(files, renaming{g.path, g.before, after})
 	}
 	return files, nil
 }
 
-// apply is raw, the content of the file at path, with edits, in order, each of which must replace old on one line.
-// Edits address bytes, so the BOM and line endings of the file stay as they are.
-func apply(path string, raw []byte, edits []agentlsp.Edit, old string) ([]byte, error) {
-	starts := []int{0} // where each line starts
-	for i, b := range raw {
-		if b == '\n' {
-			starts = append(starts, i+1)
-		}
-	}
+// apply is raw, the content of the file at path, with edits, in order, each of which must replace a whole word
+// matching old by sameText on one line. Edits address bytes, so the BOM and line endings of the file stay as they are.
+func apply(path string, raw []byte, starts []int, edits []agentlsp.Edit, old string, sameText func(a, b string) bool) ([]byte, error) {
 	var out []byte
 	at := 0
 	for _, e := range edits {
-		start, end := -1, -1
-		if e.Line <= len(starts) && e.EndLine == e.Line {
-			start, end = starts[e.Line-1]+e.Column-1, starts[e.Line-1]+e.EndColumn-1
-		}
-		if start < at || end < start || end > len(raw) || string(raw[start:end]) != old {
+		start, end, ok := editSpan(raw, starts, e)
+		if !ok || start < at || !wholeWord(raw, start, end) || !sameText(string(raw[start:end]), old) {
 			return nil, fmt.Errorf("%s:%d:%d: %q is not there; the file changed after it was read", path, e.Line, e.Column, old)
 		}
 		out = append(append(out, raw[at:start]...), e.NewText...)
 		at = end
 	}
 	return append(out, raw[at:]...), nil
+}
+
+func lineStarts(raw []byte) []int {
+	starts := []int{0}
+	for i, b := range raw {
+		if b == '\n' {
+			starts = append(starts, i+1)
+		}
+	}
+	return starts
+}
+
+func editSpan(raw []byte, starts []int, e agentlsp.Edit) (start, end int, ok bool) {
+	if e.Line < 1 || e.Line > len(starts) || e.EndLine != e.Line {
+		return 0, 0, false
+	}
+	lineStart := starts[e.Line-1]
+	lineEnd := len(raw)
+	if e.Line < len(starts) {
+		lineEnd = starts[e.Line] - 1
+	}
+	start, end = lineStart+e.Column-1, lineStart+e.EndColumn-1
+	if start < lineStart || end <= start || end > lineEnd {
+		return 0, 0, false
+	}
+	return start, end, true
+}
+
+func wholeWord(raw []byte, start, end int) bool {
+	before, _ := utf8.DecodeLastRune(raw[:start])
+	after, _ := utf8.DecodeRune(raw[end:])
+	return !isWord(before) && !isWord(after)
+}
+
+func isWordText(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, r := range s {
+		if !isWord(r) {
+			return false
+		}
+	}
+	return true
 }
 
 // symbol is a Symbol together with the provider that answered it.
@@ -595,22 +666,22 @@ func phpMatchShow(want string, s agentlsp.Symbol) bool {
 	return sameName(want, s.Name)
 }
 
-// at is the position of the question's expression and the provider of its file.
-func (n *Navigator) at(q Question) (provider, agentlsp.Position, error) {
+// at is the language, provider and position of the question's expression.
+func (n *Navigator) at(q Question) (language, provider, agentlsp.Position, error) {
 	l, err := languageOf(q.Path)
 	if err != nil {
-		return nil, agentlsp.Position{}, err
+		return language{}, nil, agentlsp.Position{}, err
 	}
 	pos, err := locate(q)
 	if err != nil {
-		return nil, pos, err
+		return language{}, nil, pos, err
 	}
 	root, err := l.fileRoot(filepath.Dir(pos.File))
 	if err != nil {
-		return nil, pos, err
+		return language{}, nil, pos, err
 	}
 	ix, err := n.openRoot(l, root)
-	return ix, pos, err
+	return l, ix, pos, err
 }
 
 // Show is what show prints for t, a target with a Symbol, or the whole file with outline: the declarations named
