@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -108,7 +109,7 @@ func TestRun(t *testing.T) {
 		{name: "ref outside Go or PHP code", project: `{}`, before: "a\n", args: []string{"ref", "p/a.txt:1", "a"}, code: notApplied, after: "a\n"},
 		{name: "ref with a limit below 1", project: `{}`, before: "a\n", args: []string{"ref", "--limit", "0", "p/a.txt:1", "a"}, code: badUsage, after: "a\n"},
 		{name: "ref --help", project: `{}`, before: "a\n", args: []string{"ref", "--help"}, code: ok, after: "a\n", tail: refHelp},
-		{name: "rename outside Go code", project: `{}`, before: "a\n", args: []string{"rename", "p/a.txt:1", "a", "b"}, code: notApplied, after: "a\n"},
+		{name: "rename outside Go or PHP code", project: `{}`, before: "a\n", args: []string{"rename", "p/a.txt:1", "a", "b"}, code: notApplied, after: "a\n"},
 		{name: "rename by a name", project: `{}`, before: "a\n", args: []string{"rename", "Add", "a", "b"}, code: badUsage, after: "a\n"},
 		{name: "rename --help after the arguments", project: `{}`, before: "a\n", args: []string{"rename", "p/a.txt:1", "a", "b", "--help"}, code: ok, after: "a\n", tail: renameHelp},
 		{name: "stats --help", project: `{}`, before: "a\n", args: []string{"stats", "--help"}, code: ok, after: "a\n", tail: statsHelp},
@@ -134,4 +135,21 @@ func TestRun(t *testing.T) {
 			assert.True(t, strings.HasSuffix(stdout.String(), tt.tail), "stdout: %s", stdout.String())
 		})
 	}
+}
+
+func TestRunPHPRename(t *testing.T) {
+	home := t.TempDir()
+	for _, name := range []string{"HOME", "XDG_CACHE_HOME", "LOCALAPPDATA", "XDG_CONFIG_HOME", "AppData"} {
+		t.Setenv(name, home)
+	}
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	t.Chdir(dir)
+	require.NoError(t, os.WriteFile("composer.json", []byte("{}\n"), 0o644))
+	require.NoError(t, os.WriteFile("a.php", []byte("<?php\n\nfunction greet(): void {}\n\ngreet();\n"), 0o644))
+	var stdout, stderr bytes.Buffer
+
+	code := run([]string{"rename", "a.php:3", "greet", "hello"}, strings.NewReader(""), &stdout, &stderr, &stats.Call{})
+
+	assert.Equal(t, ok, code, "stdout: %s\nstderr: %s", stdout.String(), stderr.String())
 }

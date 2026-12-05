@@ -15,7 +15,6 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -76,7 +75,7 @@ func Parse(cmd string, args []string) ([]Question, error) {
 		}
 		i++
 		q.Text, q.Expr = args[i-1]+" "+args[i], args[i]
-		if lastWord(q.Expr) == nil {
+		if wordFor(q.Path).last(q.Expr) == nil {
 			return nil, fmt.Errorf("%s %q: the expression has no name", args[i-1], args[i])
 		}
 		qs = append(qs, q)
@@ -101,13 +100,15 @@ func position(s string) (Question, error) {
 
 // language binds a file extension to its root discovery, agent-lsp index opener and symbol lookup rules.
 type language struct {
-	name     string                                                         // "Go", "PHP": in errors
-	ext      string                                                         // ".go", ".php"
-	fileRoot func(dir string) (string, error)                               // root for a question with a file
-	nameRoot func(dir string) (string, error)                               // root for a name without a position
-	open     func(root string) (provider, error)                            // opens the language's index for root
-	lookup   func(ix provider, name string) ([]agentlsp.Symbol, error)      // resolves a name query via Symbols
-	show     func(ix provider, file, sym string) ([]agentlsp.Symbol, error) // resolves show <file>::<sym>
+	name     string                                                                   // "Go", "PHP": in errors
+	ext      string                                                                   // ".go", ".php"
+	fileRoot func(dir string) (string, error)                                         // root for a question with a file
+	nameRoot func(dir string) (string, error)                                         // root for a name without a position
+	open     func(root string) (provider, error)                                      // opens the language's index for root
+	lookup   func(ix provider, name string) ([]agentlsp.Symbol, error)                // resolves a name query via Symbols
+	show     func(ix provider, file, sym string) ([]agentlsp.Symbol, error)           // resolves show <file>::<sym>
+	word     wordRule                                                                 // identifier grammar for expressions and Rename
+	sameText func(ix provider, pos agentlsp.Position) (func(a, b string) bool, error) // compares replaced text in Rename
 }
 
 var (
@@ -119,6 +120,8 @@ var (
 		open:     func(root string) (provider, error) { return golang.Open(root, nil) },
 		lookup:   goLookup,
 		show:     goShow,
+		word:     wordRule{start: goWordStart, cont: goWordCont},
+		sameText: func(provider, agentlsp.Position) (func(a, b string) bool, error) { return exactText, nil },
 	}
 	phpLang = language{
 		name:     "PHP",
@@ -128,6 +131,8 @@ var (
 		open:     openPHP,
 		lookup:   phpLookup,
 		show:     phpShow,
+		word:     wordRule{start: phpWordStart, cont: phpWordCont},
+		sameText: phpSameText,
 	}
 	languages = []language{goLang, phpLang} // order is the order of answers by name: Go first
 )
@@ -209,7 +214,7 @@ func (n *Navigator) def(q Question, body bool) (string, error) {
 			decls = append(decls, decl{s.ix, s.Declaration})
 		}
 	} else {
-		ix, pos, err := n.at(q)
+		_, ix, pos, err := n.at(q)
 		if err != nil {
 			return "", err
 		}
@@ -264,7 +269,7 @@ func (n *Navigator) ref(q Question, limit int) (string, error) {
 		}
 		ix = syms[0].ix
 		pos = agentlsp.Position{File: syms[0].File, Line: syms[0].Line, Column: syms[0].Column}
-	} else if ix, pos, err = n.at(q); err != nil {
+	} else if _, ix, pos, err = n.at(q); err != nil {
 		return "", err
 	}
 	refs, err := ix.References(pos)
@@ -400,7 +405,7 @@ type renaming struct {
 
 // renamed is the files that renaming the symbol of q to name changes, by the edits of the provider.
 func (n *Navigator) renamed(q Question, name string) ([]renaming, error) {
-	ix, pos, err := n.at(q)
+	l, ix, pos, err := n.at(q)
 	if err != nil {
 		return nil, err
 	}
@@ -411,9 +416,18 @@ func (n *Navigator) renamed(q Question, name string) ([]renaming, error) {
 	if len(r.Edits) == 0 {
 		return nil, errors.New("no symbol to rename")
 	}
-	w := lastWord(q.Expr)
-	old := q.Expr[w[0]:w[1]]
-	var files []renaming
+	sameText, err := l.sameText(ix, pos)
+	if err != nil {
+		return nil, err
+	}
+	type fileEdits struct {
+		file   string
+		path   string
+		before []byte
+		starts []int
+		edits  []agentlsp.Edit
+	}
+	var groups []fileEdits
 	for i, j := 0, 0; i < len(r.Edits); i = j { // the edits come by file
 		for j = i; j < len(r.Edits) && r.Edits[j].File == r.Edits[i].File; j++ {
 		}
@@ -422,38 +436,116 @@ func (n *Navigator) renamed(q Question, name string) ([]renaming, error) {
 		if err != nil {
 			return nil, err
 		}
-		after, err := apply(path, before, r.Edits[i:j], old)
+		groups = append(groups, fileEdits{
+			file:   r.Edits[i].File,
+			path:   path,
+			before: before,
+			starts: lineStarts(before),
+			edits:  r.Edits[i:j],
+		})
+	}
+	anchor := groups[0]
+	cleanPos := filepath.Clean(pos.File)
+	for _, g := range groups {
+		if filepath.Clean(g.file) == cleanPos {
+			anchor = g
+			break
+		}
+	}
+	e0 := anchor.edits[0]
+	start, end, ok := editSpan(anchor.before, anchor.starts, e0)
+	var old string
+	if ok {
+		old = string(anchor.before[start:end])
+	}
+	if !ok || !l.word.isWord(old) {
+		return nil, fmt.Errorf("%s:%d:%d: %q is not there; the file changed after it was read", anchor.path, e0.Line, e0.Column, old)
+	}
+	files := make([]renaming, 0, len(groups))
+	for _, g := range groups {
+		after, err := apply(g.path, g.before, g.starts, g.edits, old, l.word, sameText)
 		if err != nil {
 			return nil, err
 		}
-		files = append(files, renaming{path, before, after})
+		files = append(files, renaming{g.path, g.before, after})
 	}
 	return files, nil
 }
 
-// apply is raw, the content of the file at path, with edits, in order, each of which must replace old on one line.
-// Edits address bytes, so the BOM and line endings of the file stay as they are.
-func apply(path string, raw []byte, edits []agentlsp.Edit, old string) ([]byte, error) {
-	starts := []int{0} // where each line starts
-	for i, b := range raw {
-		if b == '\n' {
-			starts = append(starts, i+1)
-		}
-	}
+// apply is raw, the content of the file at path, with edits, in order, each of which must replace a whole word
+// matching old by sameText on one line. Edits address bytes, so the BOM and line endings of the file stay as they are.
+func apply(path string, raw []byte, starts []int, edits []agentlsp.Edit, old string, w wordRule, sameText func(a, b string) bool) ([]byte, error) {
 	var out []byte
 	at := 0
 	for _, e := range edits {
-		start, end := -1, -1
-		if e.Line <= len(starts) && e.EndLine == e.Line {
-			start, end = starts[e.Line-1]+e.Column-1, starts[e.Line-1]+e.EndColumn-1
-		}
-		if start < at || end < start || end > len(raw) || string(raw[start:end]) != old {
+		start, end, ok := editSpan(raw, starts, e)
+		if !ok || start < at || !w.whole(raw, start, end) || !sameText(string(raw[start:end]), old) {
 			return nil, fmt.Errorf("%s:%d:%d: %q is not there; the file changed after it was read", path, e.Line, e.Column, old)
 		}
 		out = append(append(out, raw[at:start]...), e.NewText...)
 		at = end
 	}
 	return append(out, raw[at:]...), nil
+}
+
+func lineStarts(raw []byte) []int {
+	starts := []int{0}
+	for i, b := range raw {
+		if b == '\n' {
+			starts = append(starts, i+1)
+		}
+	}
+	return starts
+}
+
+func editSpan(raw []byte, starts []int, e agentlsp.Edit) (start, end int, ok bool) {
+	if e.Line < 1 || e.Line > len(starts) || e.EndLine != e.Line {
+		return 0, 0, false
+	}
+	lineStart := starts[e.Line-1]
+	lineEnd := len(raw)
+	if e.Line < len(starts) {
+		lineEnd = starts[e.Line] - 1
+	}
+	start, end = lineStart+e.Column-1, lineStart+e.EndColumn-1
+	if start < lineStart || end <= start || end > lineEnd {
+		return 0, 0, false
+	}
+	return start, end, true
+}
+
+func exactText(a, b string) bool { return a == b }
+
+func phpCaseInsensitive(k agentlsp.Kind) bool {
+	switch k {
+	case agentlsp.KindClass, agentlsp.KindInterface, agentlsp.KindTrait, agentlsp.KindEnum, agentlsp.KindFunc, agentlsp.KindMethod:
+		return true
+	}
+	return false
+}
+
+// phpSameText picks the comparison for Rename edits in PHP from the kind of the symbol resolved at pos:
+// class-likes, functions and methods are case-insensitive; properties, constants and enum cases are byte-exact.
+func phpSameText(ix provider, pos agentlsp.Position) (func(a, b string) bool, error) {
+	decls, err := ix.Definition(pos)
+	if err != nil {
+		return nil, err
+	}
+	for _, d := range decls {
+		syms, err := ix.Outline(d.File)
+		if err != nil {
+			return nil, err
+		}
+		for _, s := range syms {
+			if s.Location == d.Location {
+				if phpCaseInsensitive(s.Kind) {
+					return strings.EqualFold, nil
+				}
+				return exactText, nil
+			}
+		}
+	}
+	return exactText, nil
 }
 
 // symbol is a Symbol together with the provider that answered it.
@@ -582,12 +674,9 @@ func phpMatchShow(want string, s agentlsp.Symbol) bool {
 			return s.Kind == agentlsp.KindProperty && s.Container != "" && strings.EqualFold(cls, s.Container) && prop == s.Name
 		}
 	}
-	caseSensitive := s.Kind == agentlsp.KindConst || s.Kind == agentlsp.KindClassConst || s.Kind == agentlsp.KindProperty
-	sameName := func(a, b string) bool {
-		if caseSensitive {
-			return a == b
-		}
-		return strings.EqualFold(a, b)
+	sameName := exactText
+	if phpCaseInsensitive(s.Kind) {
+		sameName = strings.EqualFold
 	}
 	if hasClass {
 		return s.Container != "" && strings.EqualFold(cls, s.Container) && sameName(member, s.Name)
@@ -595,22 +684,22 @@ func phpMatchShow(want string, s agentlsp.Symbol) bool {
 	return sameName(want, s.Name)
 }
 
-// at is the position of the question's expression and the provider of its file.
-func (n *Navigator) at(q Question) (provider, agentlsp.Position, error) {
+// at is the language, provider and position of the question's expression.
+func (n *Navigator) at(q Question) (language, provider, agentlsp.Position, error) {
 	l, err := languageOf(q.Path)
 	if err != nil {
-		return nil, agentlsp.Position{}, err
+		return language{}, nil, agentlsp.Position{}, err
 	}
-	pos, err := locate(q)
+	pos, err := locate(q, l.word)
 	if err != nil {
-		return nil, pos, err
+		return language{}, nil, pos, err
 	}
 	root, err := l.fileRoot(filepath.Dir(pos.File))
 	if err != nil {
-		return nil, pos, err
+		return language{}, nil, pos, err
 	}
 	ix, err := n.openRoot(l, root)
-	return ix, pos, err
+	return l, ix, pos, err
 }
 
 // Show is what show prints for t, a target with a Symbol, or the whole file with outline: the declarations named
@@ -951,7 +1040,7 @@ func exists(path string) bool {
 
 // locate is the position of the last word of the question's expression on its line. The line's hash must match;
 // the expression must stand on the line once, or once over the column.
-func locate(q Question) (agentlsp.Position, error) {
+func locate(q Question, w wordRule) (agentlsp.Position, error) {
 	path, err := filepath.Abs(q.Path)
 	if err != nil {
 		return agentlsp.Position{}, err
@@ -966,6 +1055,7 @@ func locate(q Question) (agentlsp.Position, error) {
 		}
 	}
 	line := lines[q.Line-1]
+	rawLine := []byte(line)
 	var at []string // the columns of the expression on the line
 	for i := 0; ; {
 		j := strings.Index(line[i:], q.Expr)
@@ -973,7 +1063,7 @@ func locate(q Question) (agentlsp.Position, error) {
 			break
 		}
 		start := i + j
-		if (q.Column == 0 || start < q.Column && q.Column <= start+len(q.Expr)) && whole(line, start, q.Expr) {
+		if (q.Column == 0 || start < q.Column && q.Column <= start+len(q.Expr)) && w.whole(rawLine, start, start+len(q.Expr)) {
 			at = append(at, strconv.Itoa(start+1))
 		}
 		i = start + 1
@@ -990,30 +1080,95 @@ func locate(q Question) (agentlsp.Position, error) {
 			q.Expr, where, len(at), strings.Join(at, ", "), q.Path, q.Line, q.Line, edit.Hash(line), line)
 	}
 	start, _ := strconv.Atoi(at[0])
-	return agentlsp.Position{File: path, Line: q.Line, Column: start + lastWord(q.Expr)[0]}, nil
+	return agentlsp.Position{File: path, Line: q.Line, Column: start + w.last(q.Expr)[0]}, nil
 }
 
-var word = regexp.MustCompile(`[\pL\pN_]+`)
+// wordRule defines identifier characters for a language.
+type wordRule struct {
+	start func(r rune) bool
+	cont  func(r rune) bool
+}
 
-// lastWord is the byte range of the last word of expr; nil for none.
-func lastWord(expr string) []int {
-	all := word.FindAllStringIndex(expr, -1)
-	if all == nil {
-		return nil
+func wordFor(path string) wordRule {
+	if l, err := languageOf(path); err == nil {
+		return l.word
 	}
-	return all[len(all)-1]
+	return goLang.word
 }
 
-// whole reports whether expr at start of line is not a part of a longer word.
-func whole(line string, start int, expr string) bool {
-	before, _ := utf8.DecodeLastRuneInString(line[:start])
-	after, _ := utf8.DecodeRuneInString(line[start+len(expr):])
-	first, _ := utf8.DecodeRuneInString(expr)
-	last, _ := utf8.DecodeLastRuneInString(expr)
-	return !(isWord(first) && isWord(before)) && !(isWord(last) && isWord(after))
+func goWordStart(r rune) bool { return r == '_' || unicode.IsLetter(r) }
+func goWordCont(r rune) bool  { return r == '_' || unicode.IsLetter(r) || unicode.IsDigit(r) }
+func phpWordStart(r rune) bool {
+	return r == '_' || 'a' <= r && r <= 'z' || 'A' <= r && r <= 'Z' || r >= 0x80
+}
+func phpWordCont(r rune) bool { return phpWordStart(r) || '0' <= r && r <= '9' }
+
+// last is the byte range of the last word of expr by w; nil for none.
+func (w wordRule) last(expr string) []int {
+	var found []int
+	for i := 0; i < len(expr); {
+		r, n := utf8.DecodeRuneInString(expr[i:])
+		if !w.start(r) {
+			if w.cont(r) {
+				for i += n; i < len(expr); {
+					r, n = utf8.DecodeRuneInString(expr[i:])
+					if !w.cont(r) {
+						break
+					}
+					i += n
+				}
+				continue
+			}
+			i += n
+			continue
+		}
+		start := i
+		for i += n; i < len(expr); {
+			r, n = utf8.DecodeRuneInString(expr[i:])
+			if !w.cont(r) {
+				break
+			}
+			i += n
+		}
+		found = []int{start, i}
+	}
+	return found
 }
 
-func isWord(r rune) bool { return r == '_' || unicode.IsLetter(r) || unicode.IsDigit(r) }
+// isWord reports whether s is a single identifier under w.
+func (w wordRule) isWord(s string) bool {
+	r, n := utf8.DecodeRuneInString(s)
+	if n == 0 || !w.start(r) {
+		return false
+	}
+	for i := n; i < len(s); {
+		r, n := utf8.DecodeRuneInString(s[i:])
+		if !w.cont(r) {
+			return false
+		}
+		i += n
+	}
+	return true
+}
+
+// whole reports whether text[start:end] is not a part of a longer word under w.
+func (w wordRule) whole(text []byte, start, end int) bool {
+	first, _ := utf8.DecodeRune(text[start:end])
+	last, _ := utf8.DecodeLastRune(text[start:end])
+	if start > 0 && w.cont(first) {
+		before, _ := utf8.DecodeLastRune(text[:start])
+		if w.cont(before) {
+			return false
+		}
+	}
+	if end < len(text) && w.cont(last) {
+		after, _ := utf8.DecodeRune(text[end:])
+		if w.cont(after) {
+			return false
+		}
+	}
+	return true
+}
 
 // source is the lines of the file at path.
 func source(path string) ([]string, error) {

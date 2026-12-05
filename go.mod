@@ -4,7 +4,7 @@ go 1.26.0
 
 require (
 	github.com/alecthomas/kong v1.17.0
-	github.com/hakastein/agent-lsp v0.10.2
+	github.com/hakastein/agent-lsp v0.13.0
 	github.com/pmezard/go-difflib v1.0.0
 	github.com/stretchr/testify v1.12.1
 	modernc.org/sqlite v1.61.1

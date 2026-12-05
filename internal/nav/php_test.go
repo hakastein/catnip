@@ -2,13 +2,17 @@ package nav_test
 
 import (
 	"bytes"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/hakastein/catnip/internal/config"
 	"github.com/hakastein/catnip/internal/nav"
 	"github.com/hakastein/catnip/internal/view"
 )
@@ -329,20 +333,263 @@ func TestPHPShow(t *testing.T) {
 	}
 }
 
-func TestPHPRenameUnsupported(t *testing.T) {
-	dir := newFixture(t, phpShop)
-	qs, err := nav.Parse("rename", []string{"src/Shop/Cart.php:16", "$this->items->add"})
+// loadFixture reads every regular file under testdata/<name> into a slash-path map.
+func loadFixture(t *testing.T, name string) map[string]string {
+	t.Helper()
+	root := filepath.Join("testdata", name)
+	files := map[string]string{}
+	err := fs.WalkDir(os.DirFS(root), ".", func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		data, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(p)))
+		if err != nil {
+			return err
+		}
+		files[p] = string(data)
+		return nil
+	})
+	require.NoError(t, err)
+	return files
+}
+
+func TestPHPRename(t *testing.T) {
+	base := loadFixture(t, "phprename")
+	cartUseDiff := filepath.FromSlash("src/App/Use.php:5\n") +
+		"-\tuse Shop\\Cart;\n-\tuse Shop\\Cart as Basket;\n" +
+		"+\tuse Shop\\Trolley;\n+\tuse Shop\\Trolley as Basket;\n" +
+		filepath.FromSlash("src/App/Use.php:10\n") +
+		"-\t    $a = new Cart();\n+\t    $a = new Trolley();\n" +
+		filepath.FromSlash("src/App/Use.php:12\n") +
+		"-\t    $c = new cart();\n+\t    $c = new Trolley();\n" +
+		filepath.FromSlash("src/App/Use.php:15\n") +
+		"-\t    class_exists('Shop\\Cart');\n+\t    class_exists('Shop\\Trolley');\n"
+	cartDeclDiff := filepath.FromSlash("src/Shop/Cart.php:7\n") +
+		"-\tclass Cart implements Contract\n+\tclass Trolley implements Contract\n"
+	cartSpecialDiff := filepath.FromSlash("src/Shop/Special.php:5\n") +
+		"-\tclass Special extends Cart\n+\tclass Special extends Trolley\n"
+	cartDiff := cartUseDiff + cartDeclDiff + cartSpecialDiff
+	cartAfter := map[string]string{
+		"src/App/Use.php": "<?php\n\nnamespace App;\n\nuse Shop\\Trolley;\nuse Shop\\Trolley as Basket;\n\nfunction run(): void\n{\n" +
+			"    $a = new Trolley();\n    $b = new Basket();\n    $c = new Trolley();\n    $a->ADD('x');\n    $b->add('y');\n    class_exists('Shop\\Trolley');\n}\n",
+		"src/Shop/Cart.php":    strings.ReplaceAll(base["src/Shop/Cart.php"], "Cart", "Trolley"),
+		"src/Shop/Special.php": strings.ReplaceAll(base["src/Shop/Special.php"], "Cart", "Trolley"),
+	}
+
+	addDiff := filepath.FromSlash("src/App/Use.php:13\n") +
+		"-\t    $a->ADD('x');\n-\t    $b->add('y');\n" +
+		"+\t    $a->put('x');\n+\t    $b->put('y');\n" +
+		filepath.FromSlash("src/Shop/Cart.php:11\n") +
+		"-\t    public function add(string $item): void\n+\t    public function put(string $item): void\n" +
+		filepath.FromSlash("src/Shop/Special.php:7\n") +
+		"-\t    public function add(string $item): void\n+\t    public function put(string $item): void\n" +
+		filepath.FromSlash("src/Shop/Special.php:9\n") +
+		"-\t        parent::add($item);\n+\t        parent::put($item);\n"
+	addAfter := map[string]string{
+		"src/App/Use.php":      strings.Replace(strings.Replace(base["src/App/Use.php"], "->ADD(", "->put(", 1), "->add(", "->put(", 1),
+		"src/Shop/Cart.php":    strings.ReplaceAll(base["src/Shop/Cart.php"], "function add(", "function put("),
+		"src/Shop/Special.php": strings.ReplaceAll(base["src/Shop/Special.php"], "add(", "put("),
+	}
+
+	tests := []struct {
+		name    string
+		args    []string
+		newName string
+		config  string
+		out     string
+		errs    string // <dir> stands for the directory of the project
+		code    int
+		files   map[string]string
+	}{
+		{
+			name:    "class across use, alias target, different case, extends and string-name",
+			args:    []string{"src/Shop/Cart.php:7", "Cart"},
+			newName: "Trolley",
+			config:  `{}`,
+			out:     cartDiff,
+			code:    0,
+			files:   cartAfter,
+		},
+		{
+			name:    "question on explicit alias renames target class and keeps alias",
+			args:    []string{"src/App/Use.php:11", "Basket"},
+			newName: "Trolley",
+			config:  `{}`,
+			out:     cartDiff,
+			code:    0,
+			files:   cartAfter,
+		},
+		{
+			name:    "method in base class updates override and call in different case",
+			args:    []string{"src/Shop/Cart.php:11", "add"},
+			newName: "put",
+			config:  `{}`,
+			out:     addDiff,
+			code:    0,
+			files:   addAfter,
+		},
+		{
+			name:    "method implementing vendor interface refused",
+			args:    []string{"src/Shop/Cart.php:16", "sync"},
+			newName: "push",
+			config:  `{}`,
+			errs:    "src/Shop/Cart.php:16 sync: php: rename at <dir>/src/Shop/Cart.php:16:21: sync is declared outside the root (vendor) at <dir>/vendor/acme/Contract.php:7:21\nnothing written\n",
+			code:    1,
+			files:   base,
+		},
+		{
+			name:    "class name conflict refused",
+			args:    []string{"src/Shop/Cart.php:7", "Cart"},
+			newName: "Special",
+			config:  `{}`,
+			errs:    "src/Shop/Cart.php:7 Cart: php: rename at <dir>/src/Shop/Cart.php:7:7: would conflict with class Special at <dir>/src/Shop/Special.php:5:7\nnothing written\n",
+			code:    1,
+			files:   base,
+		},
+		{
+			name:    "namespace refused",
+			args:    []string{"src/Shop/Cart.php:3", "Shop"},
+			newName: "Store",
+			config:  `{}`,
+			errs:    "src/Shop/Cart.php:3 Shop: php: rename at <dir>/src/Shop/Cart.php:3:11: namespace: not supported\nnothing written\n",
+			code:    1,
+			files:   base,
+		},
+		{
+			name:    "failing check from config returns code 3 with written files",
+			args:    []string{"src/Shop/Cart.php:7", "Cart"},
+			newName: "Trolley",
+			config:  `{"*.php": {"check": {"no": "false"}}}`,
+			out:     cartDiff,
+			errs:    strings.Repeat("no: failed\nexit status 1\n", 3) + "written: " + filepath.FromSlash("src/App/Use.php, src/Shop/Cart.php, src/Shop/Special.php") + "\n",
+			code:    3,
+			files:   cartAfter,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := newFixture(t, base)
+			require.NoError(t, os.WriteFile(config.ProjectFile, []byte(tt.config), 0o644))
+			qs, err := nav.Parse("rename", tt.args)
+			require.NoError(t, err)
+			n := nav.New(dir)
+			var out, errs bytes.Buffer
+
+			code := n.Rename(qs[0], tt.newName, false, &out, &errs)
+
+			require.NoError(t, n.Close())
+			assert.Equal(t, tt.code, code)
+			assert.Equal(t, tt.out, out.String())
+			assert.Equal(t, native(tt.errs, dir), errs.String())
+			for path, want := range tt.files {
+				got, err := os.ReadFile(path)
+				require.NoError(t, err)
+				assert.Equal(t, want, string(got), path)
+			}
+		})
+	}
+}
+
+func TestPHPRenameFileChangedAfterIndex(t *testing.T) {
+	base := loadFixture(t, "phprename")
+	dir := newFixture(t, base)
+	usePath := filepath.Join(dir, filepath.FromSlash("src/App/Use.php"))
+	stamp := time.Now().Truncate(time.Second)
+	require.NoError(t, os.Chtimes(usePath, stamp, stamp))
+
+	qsDef, err := nav.Parse("def", []string{"src/Shop/Cart.php:7", "Cart"})
+	require.NoError(t, err)
+	first := nav.New(dir)
+	var out, errs bytes.Buffer
+	require.True(t, first.Def(qsDef, false, &out, &errs), errs.String())
+	require.NoError(t, first.Close())
+
+	mutated := strings.Replace(base["src/App/Use.php"], "use Shop\\Cart;", "use Shop\\XXXX;", 1)
+	require.Equal(t, len(base["src/App/Use.php"]), len(mutated))
+	require.NoError(t, os.WriteFile(usePath, []byte(mutated), 0o644))
+	require.NoError(t, os.Chtimes(usePath, stamp, stamp))
+
+	qs, err := nav.Parse("rename", []string{"src/Shop/Cart.php:7", "Cart"})
+	require.NoError(t, err)
+	second := nav.New(dir)
+	out.Reset()
+	errs.Reset()
+
+	code := second.Rename(qs[0], "Trolley", false, &out, &errs)
+
+	require.NoError(t, second.Close())
+	assert.Equal(t, 1, code)
+	assert.Empty(t, out.String())
+	assert.Equal(t, "src/Shop/Cart.php:7 Cart: "+filepath.FromSlash("src/App/Use.php")+":5:10: \"Cart\" is not there; the file changed after it was read\nnothing written\n", errs.String())
+	for path, want := range map[string]string{
+		"src/App/Use.php":      mutated,
+		"src/Shop/Cart.php":    base["src/Shop/Cart.php"],
+		"src/Shop/Special.php": base["src/Shop/Special.php"],
+	} {
+		got, err := os.ReadFile(path)
+		require.NoError(t, err)
+		assert.Equal(t, want, string(got), path)
+	}
+}
+
+func TestPHPRenamePropertyCaseChangeRefused(t *testing.T) {
+	boxPHP := "<?php\n\nclass Box\n{\n    public array $items = [];\n    public array $ITEMS = [];\n\n    public function get(): array\n    {\n        return $this->items;\n    }\n}\n"
+	dir := newFixture(t, map[string]string{
+		"composer.json": "{}\n",
+		"Box.php":       boxPHP,
+	})
+	boxPath := filepath.Join(dir, "Box.php")
+	stamp := time.Now().Truncate(time.Second)
+	require.NoError(t, os.Chtimes(boxPath, stamp, stamp))
+
+	qsDef, err := nav.Parse("def", []string{"Box.php:5", "$items"})
+	require.NoError(t, err)
+	first := nav.New(dir)
+	var out, errs bytes.Buffer
+	require.True(t, first.Def(qsDef, false, &out, &errs), errs.String())
+	require.NoError(t, first.Close())
+
+	mutated := strings.Replace(boxPHP, "$this->items", "$this->ITEMS", 1)
+	require.Equal(t, len(boxPHP), len(mutated))
+	require.NoError(t, os.WriteFile(boxPath, []byte(mutated), 0o644))
+	require.NoError(t, os.Chtimes(boxPath, stamp, stamp))
+
+	qs, err := nav.Parse("rename", []string{"Box.php:5", "$items"})
+	require.NoError(t, err)
+	second := nav.New(dir)
+	out.Reset()
+	errs.Reset()
+
+	code := second.Rename(qs[0], "things", false, &out, &errs)
+
+	require.NoError(t, second.Close())
+	assert.Equal(t, 1, code)
+	assert.Empty(t, out.String())
+	assert.Equal(t, "Box.php:5 $items: Box.php:10:23: \"items\" is not there; the file changed after it was read\nnothing written\n", errs.String())
+	got, err := os.ReadFile(boxPath)
+	require.NoError(t, err)
+	assert.Equal(t, mutated, string(got))
+}
+
+func TestPHPRenameHighByteIdent(t *testing.T) {
+	before := "<?php\n\nfunction go😀(): void {}\n\ngo😀();\n"
+	dir := newFixture(t, map[string]string{
+		"composer.json": "{}\n",
+		"a.php":         before,
+	})
+	qs, err := nav.Parse("rename", []string{"a.php:3", "go😀"})
 	require.NoError(t, err)
 	n := nav.New(dir)
 	var out, errs bytes.Buffer
 
-	code := n.Rename(qs[0], "put", false, &out, &errs)
+	code := n.Rename(qs[0], "run😀", false, &out, &errs)
 
 	require.NoError(t, n.Close())
-	assert.Equal(t, 1, code)
-	assert.Empty(t, out.String())
-	assert.Contains(t, errs.String(), "not supported")
-	assert.Contains(t, errs.String(), "nothing written")
+	assert.Equal(t, 0, code, errs.String())
+	assert.Empty(t, errs.String())
+	got, err := os.ReadFile("a.php")
+	require.NoError(t, err)
+	assert.Equal(t, strings.ReplaceAll(before, "go😀", "run😀"), string(got))
 }
 
 func TestBareNameGoFirst(t *testing.T) {
