@@ -142,16 +142,18 @@ EOF
 
 Rewriting an existing file keeps its BOM, line endings and whether it ends with a newline.
 
-## Rename (Go)
+## Rename
 
-`rename` takes the symbol as `def` does, by a position.
+`rename` takes the Go or PHP symbol as `def` does, by a position.
 
 ```bash
 catnip rename internal/cart/cart.go:57 s.store.Write Put && go test ./...
+catnip rename app/Models/Order.php:12 total sum
 ```
 
-Files of every platform (`*_windows.go`) are renamed too, and with an interface method the methods of the types the
-code converts to the interface. A refusal (the name conflicts, the symbol is not of the project) writes nothing;
+In Go, files of every platform (`*_windows.go`) are renamed too, and with an interface method the methods of the types
+the code converts to the interface. In PHP, only places that resolve to the symbol are edited, and symbols declared or
+used in `vendor/` or stubs are refused. A refusal (the name conflicts, the symbol is not of the project) writes nothing;
 the changed lines and the fixers and checks print per file as after `edit`.
 
 ## Exit codes
