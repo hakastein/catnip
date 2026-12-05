@@ -225,9 +225,9 @@ flags:
   --show-fix-diff  also print what each fixer changed
 
 exit: 0 written, checks passed; 1 nothing written: the line changed, the expression is not on
-  it, no symbol, the new name conflicts, the symbol is declared outside the project, declared
-  or used in vendor or stubs, the old name stands in a file no platform builds, a package, a
-  magic method, a namespace;
+  it, no symbol, the new name is invalid, reserved or conflicts, the symbol is declared outside
+  the project, declared or used in vendor or stubs, the old name stands in a file no platform
+  builds, a package, a magic method, a namespace;
   2 bad arguments or config; 3 written, but a write, fixer or check failed: stderr ends with
   the files written
 `

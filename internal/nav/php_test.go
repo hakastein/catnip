@@ -532,6 +532,66 @@ func TestPHPRenameFileChangedAfterIndex(t *testing.T) {
 	}
 }
 
+func TestPHPRenamePropertyCaseChangeRefused(t *testing.T) {
+	boxPHP := "<?php\n\nclass Box\n{\n    public array $items = [];\n    public array $ITEMS = [];\n\n    public function get(): array\n    {\n        return $this->items;\n    }\n}\n"
+	dir := newFixture(t, map[string]string{
+		"composer.json": "{}\n",
+		"Box.php":       boxPHP,
+	})
+	boxPath := filepath.Join(dir, "Box.php")
+	stamp := time.Now().Truncate(time.Second)
+	require.NoError(t, os.Chtimes(boxPath, stamp, stamp))
+
+	qsDef, err := nav.Parse("def", []string{"Box.php:5", "$items"})
+	require.NoError(t, err)
+	first := nav.New(dir)
+	var out, errs bytes.Buffer
+	require.True(t, first.Def(qsDef, false, &out, &errs), errs.String())
+	require.NoError(t, first.Close())
+
+	mutated := strings.Replace(boxPHP, "$this->items", "$this->ITEMS", 1)
+	require.Equal(t, len(boxPHP), len(mutated))
+	require.NoError(t, os.WriteFile(boxPath, []byte(mutated), 0o644))
+	require.NoError(t, os.Chtimes(boxPath, stamp, stamp))
+
+	qs, err := nav.Parse("rename", []string{"Box.php:5", "$items"})
+	require.NoError(t, err)
+	second := nav.New(dir)
+	out.Reset()
+	errs.Reset()
+
+	code := second.Rename(qs[0], "things", false, &out, &errs)
+
+	require.NoError(t, second.Close())
+	assert.Equal(t, 1, code)
+	assert.Empty(t, out.String())
+	assert.Equal(t, "Box.php:5 $items: Box.php:10:23: \"items\" is not there; the file changed after it was read\nnothing written\n", errs.String())
+	got, err := os.ReadFile(boxPath)
+	require.NoError(t, err)
+	assert.Equal(t, mutated, string(got))
+}
+
+func TestPHPRenameHighByteIdent(t *testing.T) {
+	before := "<?php\n\nfunction go😀(): void {}\n\ngo😀();\n"
+	dir := newFixture(t, map[string]string{
+		"composer.json": "{}\n",
+		"a.php":         before,
+	})
+	qs, err := nav.Parse("rename", []string{"a.php:3", "go😀"})
+	require.NoError(t, err)
+	n := nav.New(dir)
+	var out, errs bytes.Buffer
+
+	code := n.Rename(qs[0], "run😀", false, &out, &errs)
+
+	require.NoError(t, n.Close())
+	assert.Equal(t, 0, code, errs.String())
+	assert.Empty(t, errs.String())
+	got, err := os.ReadFile("a.php")
+	require.NoError(t, err)
+	assert.Equal(t, strings.ReplaceAll(before, "go😀", "run😀"), string(got))
+}
+
 func TestBareNameGoFirst(t *testing.T) {
 	dir := newFixture(t, map[string]string{
 		"go.mod":        "module example.com/mix\n\ngo 1.26\n",
