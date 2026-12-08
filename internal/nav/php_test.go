@@ -211,6 +211,10 @@ func TestPHPDef(t *testing.T) {
 			out: "Cart::add\n" + phpCartAddDecl, answered: true},
 		{name: "namespaced class", args: []string{`Shop\Cart`},
 			out: `Shop\Cart` + "\n" + phpCartDecl, answered: true},
+		{name: "leading backslash matches full name", args: []string{`\Shop\Cart`},
+			out: `\Shop\Cart` + "\n" + phpCartDecl, answered: true},
+		{name: "leading backslash does not match short name of namespaced class", args: []string{`\Cart`},
+			out: `\Cart` + "\n", errs: `\Cart: no declaration found` + "\n"},
 		{name: "property with dollar sign", args: []string{"Cart::$items"},
 			out: "Cart::$items\n" + phpCartItemsDecl, answered: true},
 		{name: "property without dollar sign", args: []string{"Cart::items"},
@@ -489,7 +493,7 @@ func TestPHPRename(t *testing.T) {
 			args:    []string{"src/Shop/Cart.php:16", "sync"},
 			newName: "push",
 			config:  `{}`,
-			errs:    "src/Shop/Cart.php:16 sync: php: rename at <dir>/src/Shop/Cart.php:16:21: sync is declared outside the root (vendor) at <dir>/vendor/acme/Contract.php:7:21\nnothing written\n",
+			errs:    "src/Shop/Cart.php:16 sync: php: rename at <dir>/src/Shop/Cart.php:16:21: sync is declared in vendor code at <dir>/vendor/acme/Contract.php:7:21\nnothing written\n",
 			code:    1,
 			files:   base,
 		},
@@ -892,4 +896,144 @@ func TestPHPBrokenComposerJSON(t *testing.T) {
 	require.NoError(t, n.Close())
 	assert.False(t, answered)
 	assert.Contains(t, errs.String(), "composer.json")
+}
+
+func TestPHPASCIIFold(t *testing.T) {
+	newFixture(t, map[string]string{
+		"composer.json": "{}\n",
+		"Decl.php": `<?php
+final class Dial
+{
+    public static function tick() {}
+    public static function spin() {}
+}
+`,
+		"Desk.php": `<?php
+final class Desk
+{
+    public int $top = 0;
+    public function open() {}
+}
+`,
+	})
+	tickDecl := at("Decl.php", 4, "    public static function tick() {}")
+	spinDecl := at("Decl.php", 5, "    public static function spin() {}")
+
+	showTests := []struct {
+		name   string
+		target view.Target
+		want   []view.Target
+		err    string
+	}{
+		{name: "ASCII uppercase method", target: view.Target{Path: "Decl.php", Symbol: "Dial::TICK"},
+			want: []view.Target{{Path: "Decl.php", From: 4, To: 4}}},
+		{name: "Kelvin sign does not fold to k", target: view.Target{Path: "Decl.php", Symbol: "Dial::tic\u212a"},
+			err: `no symbol "Dial::ticK" in Decl.php; catnip show Decl.php --outline lists its declarations`},
+		{name: "ASCII uppercase s method", target: view.Target{Path: "Decl.php", Symbol: "Dial::SPIN"},
+			want: []view.Target{{Path: "Decl.php", From: 5, To: 5}}},
+		{name: "long s does not fold to s", target: view.Target{Path: "Decl.php", Symbol: "Dial::\u017fpin"},
+			err: `no symbol "Dial::ſpin" in Decl.php; catnip show Decl.php --outline lists its declarations`},
+		{name: "bare Kelvin sign does not fold", target: view.Target{Path: "Decl.php", Symbol: "tic\u212a"},
+			err: `no symbol "ticK" in Decl.php; catnip show Decl.php --outline lists its declarations`},
+		{name: "bare long s does not fold", target: view.Target{Path: "Decl.php", Symbol: "\u017fpin"},
+			err: `no symbol "ſpin" in Decl.php; catnip show Decl.php --outline lists its declarations`},
+		{name: "ASCII uppercase class and method", target: view.Target{Path: "Desk.php", Symbol: "DESK::OPEN"},
+			want: []view.Target{{Path: "Desk.php", From: 5, To: 5}}},
+		{name: "class Kelvin sign does not fold to k", target: view.Target{Path: "Desk.php", Symbol: "Des\u212a::open"},
+			err: `no symbol "DesK::open" in Desk.php; catnip show Desk.php --outline lists its declarations`},
+		{name: "ASCII uppercase class with property", target: view.Target{Path: "Desk.php", Symbol: "DESK::$top"},
+			want: []view.Target{{Path: "Desk.php", From: 4, To: 4}}},
+		{name: "class long s does not fold on property", target: view.Target{Path: "Desk.php", Symbol: "De\u017fk::$top"},
+			err: `no symbol "Deſk::$top" in Desk.php; catnip show Desk.php --outline lists its declarations`},
+	}
+	for _, tt := range showTests {
+		t.Run("show/"+tt.name, func(t *testing.T) {
+			cwd, err := os.Getwd()
+			require.NoError(t, err)
+			n := nav.New(cwd)
+
+			got, err := n.Show(tt.target, false)
+
+			require.NoError(t, n.Close())
+			assert.Equal(t, tt.err, errText(err))
+			assert.Equal(t, tt.want, got)
+		})
+	}
+
+	defTests := []struct {
+		name     string
+		args     []string
+		out      string
+		errs     string
+		answered bool
+	}{
+		{name: "ASCII uppercase method", args: []string{"Dial::TICK"},
+			out: "Dial::TICK\n" + tickDecl, answered: true},
+		{name: "Kelvin sign does not fold to k", args: []string{"Dial::tic\u212a"},
+			out: "Dial::tic\u212a\n", errs: "Dial::tic\u212a: no declaration found\n"},
+		{name: "ASCII uppercase s method", args: []string{"Dial::SPIN"},
+			out: "Dial::SPIN\n" + spinDecl, answered: true},
+		{name: "long s does not fold to s", args: []string{"Dial::\u017fpin"},
+			out: "Dial::\u017fpin\n", errs: "Dial::\u017fpin: no declaration found\n"},
+		{name: "bare Kelvin sign does not fold", args: []string{"tic\u212a"},
+			out: "tic\u212a\n", errs: "tic\u212a: no declaration found\n"},
+		{name: "bare long s does not fold", args: []string{"\u017fpin"},
+			out: "\u017fpin\n", errs: "\u017fpin: no declaration found\n"},
+	}
+	for _, tt := range defTests {
+		t.Run("def/"+tt.name, func(t *testing.T) {
+			qs, err := nav.Parse("def", tt.args)
+			require.NoError(t, err)
+			cwd, err := os.Getwd()
+			require.NoError(t, err)
+			n := nav.New(cwd)
+			var out, errs bytes.Buffer
+
+			answered := n.Def(qs, false, &out, &errs)
+
+			require.NoError(t, n.Close())
+			assert.Equal(t, tt.out, out.String())
+			assert.Equal(t, tt.errs, errs.String())
+			assert.Equal(t, tt.answered, answered)
+		})
+	}
+}
+
+func TestPHPRenameNonASCIIFoldRefused(t *testing.T) {
+	dialPHP := "<?php\n\nclass Dial\n{\n    public function s\u017f(): void {}\n\n    public function run(): void\n    {\n        $this->s\u017f();\n    }\n}\n"
+	dir := newFixture(t, map[string]string{
+		"composer.json": "{}\n",
+		"Dial.php":      dialPHP,
+	})
+	dialPath := filepath.Join(dir, "Dial.php")
+	stamp := time.Now().Truncate(time.Second)
+	require.NoError(t, os.Chtimes(dialPath, stamp, stamp))
+
+	qsDef, err := nav.Parse("def", []string{"Dial.php:5", "s\u017f"})
+	require.NoError(t, err)
+	first := nav.New(dir)
+	var out, errs bytes.Buffer
+	require.True(t, first.Def(qsDef, false, &out, &errs), errs.String())
+	require.NoError(t, first.Close())
+
+	mutated := strings.Replace(dialPHP, "$this->s\u017f", "$this->\u017fs", 1)
+	require.Equal(t, len(dialPHP), len(mutated))
+	require.NoError(t, os.WriteFile(dialPath, []byte(mutated), 0o644))
+	require.NoError(t, os.Chtimes(dialPath, stamp, stamp))
+
+	qs, err := nav.Parse("rename", []string{"Dial.php:5", "s\u017f"})
+	require.NoError(t, err)
+	second := nav.New(dir)
+	out.Reset()
+	errs.Reset()
+
+	code := second.Rename(qs[0], "tick", false, &out, &errs)
+
+	require.NoError(t, second.Close())
+	assert.Equal(t, 1, code)
+	assert.Empty(t, out.String())
+	assert.Equal(t, "Dial.php:5 s\u017f: Dial.php:9:16: \"s\u017f\" is not there; the file changed after it was read\nnothing written\n", errs.String())
+	got, err := os.ReadFile(dialPath)
+	require.NoError(t, err)
+	assert.Equal(t, mutated, string(got))
 }

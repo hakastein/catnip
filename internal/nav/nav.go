@@ -525,6 +525,30 @@ func editSpan(raw []byte, starts []int, e agentlsp.Edit) (start, end int, ok boo
 
 func exactText(a, b string) bool { return a == b }
 
+// phpFoldEqual reports whether PHP names a and b are equal as PHP compares class, function and method names:
+// ASCII letters A–Z case-insensitively, every other byte exactly.
+func phpFoldEqual(a, b string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range len(a) {
+		ca, cb := a[i], b[i]
+		if ca == cb {
+			continue
+		}
+		if 'A' <= ca && ca <= 'Z' {
+			ca += 'a' - 'A'
+		}
+		if 'A' <= cb && cb <= 'Z' {
+			cb += 'a' - 'A'
+		}
+		if ca != cb {
+			return false
+		}
+	}
+	return true
+}
+
 func phpCaseInsensitive(k agentlsp.Kind) bool {
 	switch k {
 	case agentlsp.KindClass, agentlsp.KindInterface, agentlsp.KindTrait, agentlsp.KindEnum, agentlsp.KindFunc, agentlsp.KindMethod:
@@ -534,7 +558,7 @@ func phpCaseInsensitive(k agentlsp.Kind) bool {
 }
 
 // phpSameText picks the comparison for Rename edits in PHP from the kind of the symbol resolved at pos:
-// class-likes, functions and methods are case-insensitive; properties, constants and enum cases are byte-exact.
+// class-likes, functions and methods are ASCII case-insensitive; properties, constants and enum cases are byte-exact.
 func phpSameText(ix provider, pos agentlsp.Position) (func(a, b string) bool, error) {
 	decls, err := ix.Definition(pos)
 	if err != nil {
@@ -548,7 +572,7 @@ func phpSameText(ix provider, pos agentlsp.Position) (func(a, b string) bool, er
 		for _, s := range syms {
 			if s.Location == d.Location {
 				if phpCaseInsensitive(s.Kind) {
-					return strings.EqualFold, nil
+					return phpFoldEqual, nil
 				}
 				return exactText, nil
 			}
@@ -674,21 +698,21 @@ func phpShow(ix provider, file, want string) ([]agentlsp.Symbol, error) {
 }
 
 // phpMatchShow matches an unqualified PHP show symbol (add, Cart::add, Cart::$items, Cart::items) against s,
-// following PHP case rules: classes, functions and methods are case-insensitive; constants and properties are
+// following PHP case rules: classes, functions and methods are ASCII case-insensitive; constants and properties are
 // case-sensitive; "$" after "::" matches KindProperty only.
 func phpMatchShow(want string, s agentlsp.Symbol) bool {
 	cls, member, hasClass := strings.Cut(want, "::")
 	if hasClass {
 		if prop, ok := strings.CutPrefix(member, "$"); ok {
-			return s.Kind == agentlsp.KindProperty && s.Container != "" && strings.EqualFold(cls, s.Container) && prop == s.Name
+			return s.Kind == agentlsp.KindProperty && s.Container != "" && phpFoldEqual(cls, s.Container) && prop == s.Name
 		}
 	}
 	sameName := exactText
 	if phpCaseInsensitive(s.Kind) {
-		sameName = strings.EqualFold
+		sameName = phpFoldEqual
 	}
 	if hasClass {
-		return s.Container != "" && strings.EqualFold(cls, s.Container) && sameName(member, s.Name)
+		return s.Container != "" && phpFoldEqual(cls, s.Container) && sameName(member, s.Name)
 	}
 	return sameName(want, s.Name)
 }
@@ -802,7 +826,7 @@ func openPHP(root string) (provider, error) {
 	if err != nil {
 		return nil, err
 	}
-	return php.Open(root, ignore, nil)
+	return php.Open(root, php.Options{Ignore: ignore}, nil)
 }
 
 func readIgnore(path string) ([]string, error) {

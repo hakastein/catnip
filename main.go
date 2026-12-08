@@ -159,7 +159,8 @@ usage: catnip def [--body] <question>...
   <path>:<line>#<hash> <expression>    the line by its address; it must not have changed
   <name>                               Go: Func, Type.Method, pkg.Func, pkg.Type.Method;
                                        PHP: Cart::add, 'Shop\Cart', 'Cart::$items'; a bare
-                                       name matches the last segment of qualified names
+                                       name matches the last segment of qualified names;
+                                       a leading \ ('\Shop\Cart') matches the full name only
 
 examples:
   catnip def 'Shop\Cart'
@@ -187,8 +188,9 @@ usage: catnip ref [--limit <n>] <question>...
   <path>:<line>#<hash> <expression>    the line by its address; it must not have changed
   <name>                               Go: Func, Type.Method, pkg.Func, pkg.Type.Method;
                                        PHP: Cart::add, 'Shop\Cart', 'Cart::$items'; a bare
-                                       name matches the last segment of qualified names and
-                                       must name one declaration
+                                       name matches the last segment of qualified names, a
+                                       leading \ ('\Shop\Cart') matches the full name only;
+                                       the name must match one declaration
 
 example:
   catnip ref Cart::add

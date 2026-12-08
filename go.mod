@@ -4,7 +4,7 @@ go 1.26.0
 
 require (
 	github.com/alecthomas/kong v1.17.0
-	github.com/hakastein/agent-lsp v0.13.0
+	github.com/hakastein/agent-lsp v0.15.0
 	github.com/pmezard/go-difflib v1.0.0
 	github.com/stretchr/testify v1.12.1
 	modernc.org/sqlite v1.61.1
@@ -32,6 +32,6 @@ require (
 )
 
 replace (
-	github.com/VKCOM/php-parser => github.com/hakastein/php-parser v0.8.3-0.20261203163711-18a1b3420854
+	github.com/VKCOM/php-parser => github.com/hakastein/php-parser v0.8.3-0.20261208150447-3b994a33ee02
 	github.com/go-git/go-git/v6 => github.com/hakastein/go-git/v6 v6.0.0-20261204120950-4eab87ae5321
 )
