@@ -150,14 +150,17 @@ Rewriting an existing file keeps its BOM, line endings and whether it ends with 
 ```bash
 catnip rename internal/cart/cart.go:57 s.store.Write Put && go test ./...
 catnip rename app/Models/Order.php:12 total sum
+catnip rename --dynamic app/Models/Order.php:12 save persist
 ```
 
 In Go, files of every platform (`*_windows.go`) are renamed too, and with an interface method the methods of the types
-the code converts to the interface. In PHP, only places that resolve to the symbol are edited, and symbols declared or
-used in Composer dependencies (`config.vendor-dir` and directories with `composer/installed.json`) or stubs are refused;
-another directory named `vendor` without `composer/installed.json` is project code and is renamed. A refusal (the name
-conflicts, the symbol is not of the project) writes nothing; the changed lines and the fixers and checks print per file
-as after `edit`.
+the code converts to the interface. In PHP, by default only places that resolve to the symbol are edited; unresolved
+accesses in project code to a member with the same name and kind print after the changed lines and checks as
+`dynamic: path:N#hash: text` (with addresses after writing and fixers, and `--limit <n>`, default 60, as `ref`), and `--dynamic`
+renames them too with no list. Symbols declared or used in Composer dependencies (`config.vendor-dir` and directories
+with `composer/installed.json`) or stubs are refused; another directory named `vendor` without `composer/installed.json`
+is project code and is renamed. A refusal (the name conflicts, the symbol is not of the project) writes nothing; the
+changed lines and the fixers and checks print per file as after `edit`.
 
 ## Exit codes
 

@@ -78,10 +78,11 @@ catnip ref [--limit <n>] <path>:<line>[:<column> | #<hash>] <expression>... | <n
   it, by file, each line after its address; one block per question; exit 1 when a question
   has no answer
 
-catnip rename [--show-fix-diff] <path>:<line>[:<column> | #<hash>] <expression> <new name>
+catnip rename [--dynamic] [--limit <n>] [--show-fix-diff] <path>:<line>[:<column> | #<hash>] <expression> <new name>
   rename the Go or PHP symbol at the last word of the expression from the line in every
   file of its project; nothing is written unless every edit matches; prints what changed
-  and runs the fixers and checks configured for each changed file
+  and runs the fixers and checks configured for each changed file; in PHP prints unresolved
+  accesses to a member of the same name as dynamic: lines, or renames them too with --dynamic
 
 catnip stats
   open a report on recorded catnip calls in the browser
@@ -217,7 +218,10 @@ constant or enum case across the indexed files of the PHP root (without files ig
 rules or .catnipignore). A method, property or class constant renames with its whole hierarchy;
 a private member renames on its own. Only places that resolve to the symbol are edited,
 including callback and name strings of known functions and PHPDoc; an explicit "use ... as"
-alias stays as is while its target is updated.
+alias stays as is while its target is updated. Accesses in project code to a member with the
+same name and kind that resolve to no symbol print after the changed lines as
+"dynamic: <path>:<line>#<hash>: <text>" with addresses after writing and fixers, grouped by
+file as ref does; --dynamic renames them too and prints no dynamic list.
 
 usage: catnip rename [flags] <position> <expression> <new name>
   <path>:<line> <expression>           the expression stands on the line once
@@ -225,6 +229,8 @@ usage: catnip rename [flags] <position> <expression> <new name>
   <path>:<line>#<hash> <expression>    the line by its address; it must not have changed
 
 flags:
+  --dynamic        PHP only: also rename unresolved accesses to a member of the same name and kind
+  --limit <n>      PHP only: lines of the dynamic list instead of 60, as ref limits its output
   --show-fix-diff  also print what each fixer changed
 
 exit: 0 written, checks passed; 1 nothing written: the line changed, the expression is not on
@@ -641,6 +647,8 @@ func (c *refCmd) run(e env) int {
 
 type renameCmd struct {
 	ShowFixDiff bool
+	Dynamic     bool
+	Limit       int    `default:"60"`
 	Position    string `arg:""`
 	Expression  string `arg:""`
 	NewName     string `arg:""`
@@ -651,11 +659,15 @@ func (c *renameCmd) run(e env) int {
 	if err == nil && qs[0].Path == "" {
 		err = fmt.Errorf("rename %s: want a position <path>:<line>", c.Position)
 	}
+	if err == nil && c.Limit < 1 {
+		err = fmt.Errorf("--limit %d: want 1 or more", c.Limit)
+	}
 	if err != nil {
 		return usageError(err, renameHelp, e.stderr)
 	}
 	e.call.File = qs[0].Path
-	return navigate(e.stdout, e.stderr, func(n *nav.Navigator) int { return n.Rename(qs[0], c.NewName, c.ShowFixDiff, e.stdout, e.stderr) })
+	opts := nav.RenameOptions{ShowFixDiff: c.ShowFixDiff, Dynamic: c.Dynamic, Limit: c.Limit}
+	return navigate(e.stdout, e.stderr, func(n *nav.Navigator) int { return n.Rename(qs[0], c.NewName, opts, e.stdout, e.stderr) })
 }
 
 // questions parses the questions of a navigation command and adds the first path to call.
