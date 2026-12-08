@@ -61,8 +61,9 @@ catnip ref --limit 200 Store.Write                  # more than the default 60 l
 In the shell, wrap PHP names and expressions containing `\` or `$` in single quotes (`'Shop\Cart'`, `'Cart::$items'`,
 `'$this->items->add'`, `'src/Cart.php::Cart::$items'`). Names with `::` or `\` search PHP only (requiring `composer.json`
 above cwd); names with `.` search Go only; a bare name searches every language with a root above cwd, Go first.
-A bare name matches the last segment of qualified names: `def` prints every declaration it matches, `ref` refuses a
-name of several declarations and lists their addresses to ask by. Answer lines are
+A bare name matches the last segment of qualified names; a leading `\` (`'\Shop\Cart'`) matches the full name only.
+`def` prints every declaration a name matches; `ref` refuses a name of several declarations and lists their addresses
+to ask by. Answer lines are
 `path:N#hash: text`: pass `path:N#hash` to `show` as is, `edit` takes the path and `N#hash` apart. When `ref` ends with
 `<n> more lines in <m> files`, raise `--limit`.
 
@@ -153,8 +154,10 @@ catnip rename app/Models/Order.php:12 total sum
 
 In Go, files of every platform (`*_windows.go`) are renamed too, and with an interface method the methods of the types
 the code converts to the interface. In PHP, only places that resolve to the symbol are edited, and symbols declared or
-used in `vendor/` or stubs are refused. A refusal (the name conflicts, the symbol is not of the project) writes nothing;
-the changed lines and the fixers and checks print per file as after `edit`.
+used in Composer dependencies (`config.vendor-dir` and directories with `composer/installed.json`) or stubs are refused;
+another directory named `vendor` without `composer/installed.json` is project code and is renamed. A refusal (the name
+conflicts, the symbol is not of the project) writes nothing; the changed lines and the fixers and checks print per file
+as after `edit`.
 
 ## Exit codes
 

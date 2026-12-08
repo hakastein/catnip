@@ -159,7 +159,8 @@ usage: catnip def [--body] <question>...
   <path>:<line>#<hash> <expression>    the line by its address; it must not have changed
   <name>                               Go: Func, Type.Method, pkg.Func, pkg.Type.Method;
                                        PHP: Cart::add, 'Shop\Cart', 'Cart::$items'; a bare
-                                       name matches the last segment of qualified names
+                                       name matches the last segment of qualified names;
+                                       a leading \ ('\Shop\Cart') matches the full name only
 
 examples:
   catnip def 'Shop\Cart'
@@ -187,8 +188,9 @@ usage: catnip ref [--limit <n>] <question>...
   <path>:<line>#<hash> <expression>    the line by its address; it must not have changed
   <name>                               Go: Func, Type.Method, pkg.Func, pkg.Type.Method;
                                        PHP: Cart::add, 'Shop\Cart', 'Cart::$items'; a bare
-                                       name matches the last segment of qualified names and
-                                       must name one declaration
+                                       name matches the last segment of qualified names, a
+                                       leading \ ('\Shop\Cart') matches the full name only;
+                                       the name must match one declaration
 
 example:
   catnip ref Cart::add
@@ -227,8 +229,10 @@ flags:
 
 exit: 0 written, checks passed; 1 nothing written: the line changed, the expression is not on
   it, no symbol, the new name is invalid, reserved or conflicts, the symbol is declared outside
-  the project, declared or used in vendor or stubs, the old name stands in a file no platform
-  builds, a package, a magic method, a namespace;
+  the project, declared or used in Composer dependencies (config.vendor-dir and directories
+  with composer/installed.json; another directory named vendor without composer/installed.json
+  is project code) or stubs, the old name stands in a file no platform builds, a package, a magic
+  method, a namespace;
   2 bad arguments or config; 3 written, but a write, fixer or check failed: stderr ends with
   the files written
 `
