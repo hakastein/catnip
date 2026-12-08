@@ -80,9 +80,10 @@ catnip ref [--limit <n>] <path>:<line>[:<column> | #<hash>] <expression>... | <n
 
 catnip rename [--dynamic] [--limit <n>] [--show-fix-diff] <path>:<line>[:<column> | #<hash>] <expression> <new name>
   rename the Go or PHP symbol at the last word of the expression from the line in every
-  file of its project; nothing is written unless every edit matches; prints what changed
-  and runs the fixers and checks configured for each changed file; in PHP prints unresolved
-  accesses to a member of the same name as dynamic: lines, or renames them too with --dynamic
+  file of its project; nothing is written if a file changed or rename is refused; prints
+  what changed and runs the fixers and checks configured for each changed file; in PHP
+  prints unresolved accesses to a member of the same name as dynamic: lines, or renames
+  them too with --dynamic
 
 catnip stats
   open a report on recorded catnip calls in the browser
@@ -105,8 +106,10 @@ usage: catnip show [flags] <path>[:<from>-<to> | :<line>[:<column> | #<hash>] | 
   <path>:<line>#<hash>      the same by the address of the line; it must not have changed
   <path>::<symbol>          each Go or PHP declaration named <symbol> in the file (Go: Func,
                             Type, Type.Method, Type.Field; PHP: add, Cart::add, Cart::$items,
-                            e.g. src/Cart.php::Cart::add) from its doc comment to its end;
-                            declarations are separated by an empty line
+                            e.g. src/Cart.php::Cart::add; after ::, $ names a property only
+                            and without $ names a method, class constant or enum case) from
+                            its doc comment to its end; declarations are separated by an
+                            empty line
 Several targets print one after another, each block after a line with the target as given,
 blocks separated by an empty line; a target that does not print gives its reason on stderr.
 
@@ -159,9 +162,11 @@ usage: catnip def [--body] <question>...
   <path>:<line>:<column> <expression>  the expression that covers the column, in bytes from 1
   <path>:<line>#<hash> <expression>    the line by its address; it must not have changed
   <name>                               Go: Func, Type.Method, pkg.Func, pkg.Type.Method;
-                                       PHP: Cart::add, 'Shop\Cart', 'Cart::$items'; a bare
-                                       name matches the last segment of qualified names;
-                                       a leading \ ('\Shop\Cart') matches the full name only
+                                       PHP: Cart::add, 'Shop\Cart', 'Cart::$items' (after ::,
+                                       $ names a property only; without $ names a method,
+                                       class constant or enum case); a bare name matches the
+                                       last segment of qualified names of any kind; a leading
+                                       \ ('\Shop\Cart') matches the full name only
 
 examples:
   catnip def 'Shop\Cart'
@@ -188,10 +193,12 @@ usage: catnip ref [--limit <n>] <question>...
   <path>:<line>:<column> <expression>  the expression that covers the column, in bytes from 1
   <path>:<line>#<hash> <expression>    the line by its address; it must not have changed
   <name>                               Go: Func, Type.Method, pkg.Func, pkg.Type.Method;
-                                       PHP: Cart::add, 'Shop\Cart', 'Cart::$items'; a bare
-                                       name matches the last segment of qualified names, a
-                                       leading \ ('\Shop\Cart') matches the full name only;
-                                       the name must match one declaration
+                                       PHP: Cart::add, 'Shop\Cart', 'Cart::$items' (after ::,
+                                       $ names a property only; without $ names a method,
+                                       class constant or enum case); a bare name matches the
+                                       last segment of qualified names of any kind, a leading
+                                       \ ('\Shop\Cart') matches the full name only; the name
+                                       must match one declaration
 
 example:
   catnip ref Cart::add
@@ -206,9 +213,10 @@ exit: 0 every question answered; 1 a question has no answer: the line changed, t
 
 const renameHelp = `catnip rename renames a Go or PHP symbol and its uses in every file of its project.
 The symbol is the last word of an expression from the line of a position. Before any file is
-written every edit must match the file, so a refused rename writes nothing. Each file is
-written whole, keeping its BOM and line endings; then catnip prints its changed lines and runs
-the fixers and checks configured for it.
+written every edited file is checked against the SHA-256 of the content its edits were computed
+from, so a changed file or a refused rename writes nothing. Each file is written whole, keeping
+its BOM and line endings; then catnip prints its changed lines and runs the fixers and checks
+configured for it.
 
 Go: files of every build platform are included; renaming an interface method renames the
 methods of the types the code converts to the interface.
@@ -234,11 +242,11 @@ flags:
   --show-fix-diff  also print what each fixer changed
 
 exit: 0 written, checks passed; 1 nothing written: the line changed, the expression is not on
-  it, no symbol, the new name is invalid, reserved or conflicts, the symbol is declared outside
-  the project, declared or used in Composer dependencies (config.vendor-dir and directories
-  with composer/installed.json; another directory named vendor without composer/installed.json
-  is project code) or stubs, the old name stands in a file no platform builds, a package, a magic
-  method, a namespace;
+  it, no symbol, a file changed after it was read, the new name is invalid, reserved or
+  conflicts, the symbol is declared outside the project, declared or used in Composer
+  dependencies (config.vendor-dir and directories with composer/installed.json; another
+  directory named vendor without composer/installed.json is project code) or stubs, the old
+  name stands in a file no platform builds, a package, a magic method, a namespace;
   2 bad arguments or config; 3 written, but a write, fixer or check failed: stderr ends with
   the files written
 `
