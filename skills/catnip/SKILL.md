@@ -48,7 +48,7 @@ call, one block per name.
 | Find implementations or overrides | `catnip ref Iface.Method` / `catnip ref Store::save`: uses, then `implementations:` |
 
 ```bash
-catnip def --body Store.Write Cart.Add              # the whole declarations; without --body the doc and signature
+catnip def --body Store.Write Cart.Add              # whole declarations; without --body, doc through signature and name line
 catnip def internal/cart/cart.go:57 s.store.Write   # the symbol at the last word of an expression on line 57
 catnip def internal/cart/cart.go:57#a3f0 Write      # a line address from show; rejected if the line changed
 catnip def 'Shop\Cart' Cart::add 'Cart::$items'     # PHP names: single-quote \ and $ in the shell

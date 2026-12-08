@@ -94,6 +94,39 @@ class Box
     protected function count(): int { return count($this->items); }
 }
 `,
+	"Decl.php": `<?php
+class Gauge
+{
+    public $low,
+           $high;
+
+    #[Attr]
+    public int $unit = 0;
+}
+`,
+	"Three.php": `<?php
+class Gauge3
+{
+    /** Levels. */
+    public $a,
+           $b,
+           $c;
+}
+`,
+	"src/Mailer.php": `<?php
+
+final class Mailer
+{
+    public function send(): void
+    {
+    }
+}
+
+function notify($mailer): void
+{
+    $mailer->send();
+}
+`,
 	"src/Legacy/Old.php": `<?php
 
 namespace Legacy;
@@ -153,6 +186,13 @@ var (
 	phpBoxItemsProp = at("src/Demo/Box.php", 8, "    protected array $items = [];")
 	phpBoxItemsMeth = at("src/Demo/Box.php", 9, "    protected function items(): array { return $this->items; }")
 	phpBoxCountMeth = at("src/Demo/Box.php", 10, "    protected function count(): int { return count($this->items); }")
+	phpGaugeLow     = at("Decl.php", 4, "    public $low,")
+	phpGaugeHigh    = phpGaugeLow + at("Decl.php", 5, "           $high;")
+	phpGaugeUnit    = at("Decl.php", 7, "    #[Attr]") + at("Decl.php", 8, "    public int $unit = 0;")
+	phpGauge3C      = at("Three.php", 4, "    /** Levels. */") +
+		at("Three.php", 5, "    public $a,") +
+		at("Three.php", 6, "           $b,") +
+		at("Three.php", 7, "           $c;")
 )
 
 func TestPHPDef(t *testing.T) {
@@ -187,6 +227,16 @@ func TestPHPDef(t *testing.T) {
 			out: "vendor/acme/lib/src/X.php:11 $c->add\n" + phpCartAddDecl, answered: true},
 		{name: "catnipignore hides Legacy class", args: []string{"Old"},
 			out: "Old\n", errs: "Old: no declaration found\n"},
+		{name: "grouped property first name", args: []string{"Gauge::$low"},
+			out: "Gauge::$low\n" + phpGaugeLow, answered: true},
+		{name: "grouped property second name", args: []string{"Gauge::$high"},
+			out: "Gauge::$high\n" + phpGaugeHigh, answered: true},
+		{name: "grouped property with docblock to third name", args: []string{"Gauge3::$c"},
+			out: "Gauge3::$c\n" + phpGauge3C, answered: true},
+		{name: "grouped property body", args: []string{"Gauge::$high"}, body: true,
+			out: "Gauge::$high\n" + phpGaugeHigh, answered: true},
+		{name: "property with attribute on its own line", args: []string{"Gauge::$unit"},
+			out: "Gauge::$unit\n" + phpGaugeUnit, answered: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -241,6 +291,12 @@ func TestPHPRef(t *testing.T) {
 			out: "Cart::add\n" + at("vendor/acme/lib/src/X.php", 11, "        $c->add('x');"), answered: true},
 		{name: "dollar sign disambiguates property from method of same name", args: []string{"Box::$items"}, limit: 60,
 			out: "Box::$items\n" + phpBoxItemsMeth + phpBoxCountMeth, answered: true},
+		{name: "unresolved call position", args: []string{"src/Mailer.php:12", "$mailer->send"}, limit: 60,
+			out: "src/Mailer.php:12 $mailer->send\n", errs: "src/Mailer.php:12 $mailer->send: no declaration found\n"},
+		{name: "unused function by position", args: []string{"src/Mailer.php:10", "notify"}, limit: 60,
+			out: "src/Mailer.php:10 notify\n", errs: "src/Mailer.php:10 notify: no uses found\n"},
+		{name: "unused method by name", args: []string{"Mailer::send"}, limit: 60,
+			out: "Mailer::send\n", errs: "Mailer::send: no uses found\n"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

@@ -68,9 +68,9 @@ catnip write [--skip-checks] <path> < content
 catnip def [--body] <path>:<line>[:<column> | #<hash>] <expression>... | <name>...
   print where the Go or PHP symbol at the last word of the expression from the line is
   declared, or the one named <name> (Go: Func, Type.Method, pkg.Func; PHP: Cart::add,
-  'Shop\Cart', 'Cart::$items'): its doc comment and signature, with --body the whole
-  declaration, each line after its address; one block per question; exit 1 when a
-  question has no answer
+  'Shop\Cart', 'Cart::$items'): from its doc comment through its signature and the line
+  of its name, with --body the whole declaration, each line after its address; one block
+  per question; exit 1 when a question has no answer
 
 catnip ref [--limit <n>] <path>:<line>[:<column> | #<hash>] <expression>... | <name>...
   print the uses of the Go or PHP symbol at the last word of the expression from the line,
@@ -146,11 +146,12 @@ flags:
   --skip-checks    run no fixers and checks: for a file not meant to pass them yet
 ` + exitCodes
 
-const defHelp = `catnip def prints where a Go or PHP symbol is declared: its doc comment and signature, each line as
-<path>:<line>#<hash>: <text>, the address catnip show and edit take. The symbol is the last word of an
-expression from the line of a position, or a name. Each question gets a block: the question, then the
-lines of its declarations; blocks are separated by an empty line. Paths are relative to the current
-directory; a declaration outside the project has an absolute path.
+const defHelp = `catnip def prints where a Go or PHP symbol is declared: from its doc comment through its signature
+and the line of its name, each line as <path>:<line>#<hash>: <text>, the address catnip show and edit
+take. The symbol is the last word of an expression from the line of a position, or a name. Each
+question gets a block: the question, then the lines of its declarations; blocks are separated by an
+empty line. Paths are relative to the current directory; a declaration outside the project has an
+absolute path.
 
 usage: catnip def [--body] <question>...
   <path>:<line> <expression>           the expression stands on the line once
@@ -196,8 +197,8 @@ flags:
   --limit <n>  lines of an answer instead of 60: first a line of each file, then the rest
 
 exit: 0 every question answered; 1 a question has no answer: the line changed, the expression
-  is not on it or stands there more than once, the name names no declaration or several, no
-  uses; the other questions are answered; 2 bad arguments
+  is not on it or stands there more than once, no declaration (for a name or a position),
+  several declarations for a name, no uses; the other questions are answered; 2 bad arguments
 `
 
 const renameHelp = `catnip rename renames a Go or PHP symbol and its uses in every file of its project.
