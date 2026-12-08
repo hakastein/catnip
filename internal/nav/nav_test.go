@@ -358,6 +358,7 @@ func TestRename(t *testing.T) {
 		name    string
 		args    []string
 		newName string
+		opts    nav.RenameOptions
 		config  string
 		out     string
 		errs    string // <dir> stands for the directory of the project, <up> for the one that holds it
@@ -367,6 +368,11 @@ func TestRename(t *testing.T) {
 		{name: "an interface method, its implementation and a use in a file of one platform; each file checked",
 			args: []string{"cart/clock.go:5", "Now"}, newName: "Hour", config: `{"*.go": {"check": {"has Hour": "grep -q Hour {file}"}}}`,
 			out:  clockDiff + "has Hour: passed\n" + windowsDiff + "has Hour: passed\n",
+			code: 0, files: map[string]string{"cart/clock.go": strings.ReplaceAll(clockGo, "Now", "Hour"),
+				"cart/clock_windows.go": "\ufeffpackage cart\r\n\r\nfunc tick(c Clock) int { return c.Hour() }\r\n"}},
+		{name: "dynamic flag on Go does not change edits and prints no dynamic list",
+			args: []string{"cart/clock.go:5", "Now"}, newName: "Hour", opts: nav.RenameOptions{Dynamic: true}, config: `{}`,
+			out:  clockDiff + windowsDiff,
 			code: 0, files: map[string]string{"cart/clock.go": strings.ReplaceAll(clockGo, "Now", "Hour"),
 				"cart/clock_windows.go": "\ufeffpackage cart\r\n\r\nfunc tick(c Clock) int { return c.Hour() }\r\n"}},
 		{name: "a check failed in one file: written, the files listed",
@@ -398,7 +404,7 @@ func TestRename(t *testing.T) {
 			n := nav.New(dir)
 			var out, errs bytes.Buffer
 
-			code := n.Rename(qs[0], tt.newName, false, &out, &errs)
+			code := n.Rename(qs[0], tt.newName, tt.opts, &out, &errs)
 
 			require.NoError(t, n.Close())
 			assert.Equal(t, tt.code, code)

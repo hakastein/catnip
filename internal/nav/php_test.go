@@ -3,6 +3,7 @@ package nav_test
 import (
 	"bytes"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -535,7 +536,7 @@ func TestPHPRename(t *testing.T) {
 			n := nav.New(dir)
 			var out, errs bytes.Buffer
 
-			code := n.Rename(qs[0], tt.newName, false, &out, &errs)
+			code := n.Rename(qs[0], tt.newName, nav.RenameOptions{}, &out, &errs)
 
 			require.NoError(t, n.Close())
 			assert.Equal(t, tt.code, code)
@@ -575,7 +576,7 @@ func TestPHPRenameFileChangedAfterIndex(t *testing.T) {
 	out.Reset()
 	errs.Reset()
 
-	code := second.Rename(qs[0], "Trolley", false, &out, &errs)
+	code := second.Rename(qs[0], "Trolley", nav.RenameOptions{}, &out, &errs)
 
 	require.NoError(t, second.Close())
 	assert.Equal(t, 1, code)
@@ -620,7 +621,7 @@ func TestPHPRenamePropertyCaseChangeRefused(t *testing.T) {
 	out.Reset()
 	errs.Reset()
 
-	code := second.Rename(qs[0], "things", false, &out, &errs)
+	code := second.Rename(qs[0], "things", nav.RenameOptions{}, &out, &errs)
 
 	require.NoError(t, second.Close())
 	assert.Equal(t, 1, code)
@@ -642,7 +643,7 @@ func TestPHPRenameHighByteIdent(t *testing.T) {
 	n := nav.New(dir)
 	var out, errs bytes.Buffer
 
-	code := n.Rename(qs[0], "run😀", false, &out, &errs)
+	code := n.Rename(qs[0], "run😀", nav.RenameOptions{}, &out, &errs)
 
 	require.NoError(t, n.Close())
 	assert.Equal(t, 0, code, errs.String())
@@ -1027,7 +1028,7 @@ func TestPHPRenameNonASCIIFoldRefused(t *testing.T) {
 	out.Reset()
 	errs.Reset()
 
-	code := second.Rename(qs[0], "tick", false, &out, &errs)
+	code := second.Rename(qs[0], "tick", nav.RenameOptions{}, &out, &errs)
 
 	require.NoError(t, second.Close())
 	assert.Equal(t, 1, code)
@@ -1036,4 +1037,125 @@ func TestPHPRenameNonASCIIFoldRefused(t *testing.T) {
 	got, err := os.ReadFile(dialPath)
 	require.NoError(t, err)
 	assert.Equal(t, mutated, string(got))
+}
+
+func TestPHPRenameDynamic(t *testing.T) {
+	base := loadFixture(t, "phpdynamic")
+	orderDiff := filepath.FromSlash("src/Order.php:5\n") +
+		"-\t    public function save(): void\n+\t    public function persist(): void\n"
+	runResolvedDiff := filepath.FromSlash("src/run.php:5\n") +
+		"-\t    $order->save();\n+\t    $order->persist();\n"
+	runDynamicDiff := runResolvedDiff + filepath.FromSlash("src/run.php:8\n") +
+		"-\t        $work->save();\n+\t        $work->persist();\n"
+
+	orderAfter := strings.Replace(base["src/Order.php"], "function save()", "function persist()", 1)
+	runResolvedAfter := strings.Replace(base["src/run.php"], "$order->save()", "$order->persist()", 1)
+	runDynamicAfter := strings.Replace(runResolvedAfter, "$work->save()", "$work->persist()", 1)
+
+	twoDynamicRun := "<?php\n\nfunction run(Order $order, SplObjectStorage $bag): void\n{\n" +
+		"    $order->save();\n    foreach ($bag as $work) {\n        $work->save();\n        $work->save();\n    }\n}\n"
+	twoDynamicDiff := filepath.FromSlash("src/run.php:5\n") +
+		"-\t    $order->save();\n+\t    $order->persist();\n"
+
+	sameLineRun := "<?php\n\nfunction run(Order $order, SplObjectStorage $bag): void\n{\n" +
+		"    foreach ($bag as $work) {\n        $order->save(); $work->save();\n    }\n}\n"
+	sameLineDiff := filepath.FromSlash("src/run.php:6\n") +
+		"-\t        $order->save(); $work->save();\n+\t        $order->persist(); $work->save();\n"
+	sameLineAfter := strings.Replace(sameLineRun, "$order->save()", "$order->persist()", 1)
+
+	tests := []struct {
+		name     string
+		override map[string]string
+		newName  string
+		opts     nav.RenameOptions
+		config   string
+		out      string
+		errs     string
+		code     int
+		files    map[string]string
+	}{
+		{
+			name:    "default prints unresolved member accesses after edits",
+			newName: "persist",
+			config:  `{}`,
+			out:     orderDiff + runResolvedDiff + "dynamic: " + at("src/run.php", 8, "        $work->save();"),
+			code:    0,
+			files: map[string]string{
+				"src/Order.php": orderAfter,
+				"src/User.php":  base["src/User.php"],
+				"src/run.php":   runResolvedAfter,
+			},
+		},
+		{
+			name:    "dynamic flag renames unresolved places and prints no dynamic list",
+			newName: "persist",
+			opts:    nav.RenameOptions{Dynamic: true},
+			config:  `{}`,
+			out:     orderDiff + runDynamicDiff,
+			code:    0,
+			files: map[string]string{
+				"src/Order.php": orderAfter,
+				"src/User.php":  base["src/User.php"],
+				"src/run.php":   runDynamicAfter,
+			},
+		},
+		{
+			name:     "limit truncates dynamic list as ref does",
+			override: map[string]string{"src/run.php": twoDynamicRun},
+			newName:  "persist",
+			opts:     nav.RenameOptions{Limit: 1},
+			config:   `{}`,
+			out:      orderDiff + twoDynamicDiff + "dynamic: " + at("src/run.php", 7, "        $work->save();") + "1 more lines in 1 files\n",
+			code:     0,
+		},
+		{
+			name:     "dynamic place on an edited line uses hash after writing",
+			override: map[string]string{"src/run.php": sameLineRun},
+			newName:  "persist",
+			config:   `{}`,
+			out:      orderDiff + sameLineDiff + "dynamic: " + at("src/run.php", 6, "        $order->persist(); $work->save();"),
+			code:     0,
+			files:    map[string]string{"src/run.php": sameLineAfter},
+		},
+		{
+			name:    "failing check still prints dynamic list with code 3",
+			newName: "persist",
+			config:  `{"*.php": {"check": {"no": "false"}}}`,
+			out:     orderDiff + runResolvedDiff + "dynamic: " + at("src/run.php", 8, "        $work->save();"),
+			errs:    strings.Repeat("no: failed\nexit status 1\n", 2) + "written: " + filepath.FromSlash("src/Order.php, src/run.php") + "\n",
+			code:    3,
+		},
+		{
+			name:    "refused rename prints no dynamic list",
+			newName: "load",
+			config:  `{}`,
+			errs:    "src/Order.php:5 save: php: rename at <dir>/src/Order.php:5:21: would conflict with method load at <dir>/src/Order.php:9:21\nnothing written\n",
+			code:    1,
+			files:   base,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fixture := maps.Clone(base)
+			maps.Copy(fixture, tt.override)
+			dir := newFixture(t, fixture)
+			require.NoError(t, os.WriteFile(config.ProjectFile, []byte(tt.config), 0o644))
+			qs, err := nav.Parse("rename", []string{"src/Order.php:5", "save"})
+			require.NoError(t, err)
+			n := nav.New(dir)
+			var out, errs bytes.Buffer
+
+			code := n.Rename(qs[0], tt.newName, tt.opts, &out, &errs)
+
+			require.NoError(t, n.Close())
+			assert.Equal(t, tt.code, code)
+			assert.Equal(t, tt.out, out.String())
+			assert.Equal(t, native(tt.errs, dir), errs.String())
+			for path, want := range tt.files {
+				got, err := os.ReadFile(path)
+				require.NoError(t, err)
+				assert.Equal(t, want, string(got), path)
+			}
+		})
+	}
 }

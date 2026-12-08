@@ -36,11 +36,18 @@ import (
 type provider interface {
 	Definition(pos agentlsp.Position) ([]agentlsp.Declaration, error)
 	References(pos agentlsp.Position) (agentlsp.References, error)
-	Rename(pos agentlsp.Position, name string) (agentlsp.Renaming, error)
+	Rename(pos agentlsp.Position, name string, opts agentlsp.RenameOptions) (agentlsp.Renaming, error)
 	Symbols(name string) ([]agentlsp.Symbol, error)
 	Outline(file string) ([]agentlsp.Symbol, error)
 	Origin(path string) agentlsp.Origin
 	Close() error
+}
+
+// RenameOptions are the options of Navigator.Rename.
+type RenameOptions struct {
+	ShowFixDiff bool
+	Dynamic     bool
+	Limit       int // max lines of the dynamic list; 0 uses 60
 }
 
 // Question is one question of def or ref: a position with an expression from its line, or a Name.
@@ -288,11 +295,23 @@ func (n *Navigator) ref(q Question, limit int) (string, error) {
 		}
 		return "", errors.New("no uses found")
 	}
-	groups := []struct {
-		head  string
-		files []*file
-	}{{"", byFile(refs.Uses)}, {"implementations:\n", byFile(refs.Implementations)}}
-	shown := map[*file]int{} // the lines of a file that print: first one of each file, then the rest in order
+	return n.formatGroups(ix, []locGroup{
+		{files: byFile(refs.Uses)},
+		{head: "implementations:\n", files: byFile(refs.Implementations)},
+	}, limit)
+}
+
+// locGroup is one group of locations to print by file, with an optional header and line prefix.
+type locGroup struct {
+	head   string
+	prefix string
+	files  []*file
+}
+
+// formatGroups prints groups of locations by file up to limit lines total (first one line of each file, then the rest
+// in order); a group with lines left out ends with "<n> more lines in <m> files".
+func (n *Navigator) formatGroups(ix provider, groups []locGroup, limit int) (string, error) {
+	shown := map[*file]int{}
 	for _, g := range groups {
 		for _, f := range g.files {
 			if limit > 0 {
@@ -324,6 +343,10 @@ func (n *Navigator) ref(q Question, limit int) (string, error) {
 				return "", err
 			}
 			for _, l := range f.lines[:shown[f]] {
+				if l < 1 || l > len(lines) {
+					return "", fmt.Errorf("%s: line %d is out of range (%d lines)", n.rel(ix, f.path), l, len(lines))
+				}
+				b.WriteString(g.prefix)
 				n.line(&b, ix, f.path, lines, l)
 			}
 		}
@@ -364,11 +387,13 @@ func byFile(locs []agentlsp.Location) []*file {
 // Rename renames the symbol of q, a question with a position, to name in every file of its project and returns the
 // exit code of catnip. Before any file is written, every edit must replace the old name in the file as it is, and the
 // config of every file must load. Then the files are written whole, and for each one its changed lines print as edit
-// prints them and the fixers and checks configured for it run. The codes: 0 written, every check passed; 1 nothing
-// written: the provider refused, or the position or an edit does not match the file; 2 a config is broken, nothing
-// written; 3 written, but a write, a fixer or a check failed, and errw ends with the files written whole.
-func (n *Navigator) Rename(q Question, name string, showFixDiff bool, out, errw io.Writer) int {
-	files, err := n.renamed(q, name)
+// prints them and the fixers and checks configured for it run. Without opts.Dynamic, unresolved member accesses
+// returned by the provider print after the changed lines as "dynamic: <path>:<line>#<hash>: <text>", up to opts.Limit
+// lines. The codes: 0 written, every check passed; 1 nothing written: the provider refused, or the position or an edit
+// does not match the file; 2 a config is broken, nothing written; 3 written, but a write, a fixer or a check failed,
+// and errw ends with the files written whole.
+func (n *Navigator) Rename(q Question, name string, opts RenameOptions, out, errw io.Writer) int {
+	ix, files, dynamic, err := n.renamed(q, name, opts.Dynamic)
 	if err != nil {
 		fmt.Fprintf(errw, "%s: %v\nnothing written\n", q.Text, err)
 		return 1
@@ -394,16 +419,31 @@ func (n *Navigator) Rename(q Question, name string, showFixDiff bool, out, errw 
 	passed := err == nil
 	for i, path := range written {
 		fmt.Fprint(out, edit.Diff(path, files[i].before, files[i].after))
-		passed = check.Report(cfgs[i], path, showFixDiff, out, errw) && passed
+		passed = check.Report(cfgs[i], path, opts.ShowFixDiff, out, errw) && passed
 	}
-	if passed {
-		return 0
+	var dynamicText string
+	if !opts.Dynamic && len(dynamic) > 0 {
+		limit := opts.Limit
+		if limit <= 0 {
+			limit = 60
+		}
+		var derr error
+		if dynamicText, derr = n.formatGroups(ix, []locGroup{{prefix: "dynamic: ", files: byFile(dynamic)}}, limit); derr != nil {
+			fmt.Fprintln(errw, derr)
+			passed = false
+		}
 	}
-	if err != nil {
-		fmt.Fprintln(errw, err)
+	if !passed {
+		if err != nil {
+			fmt.Fprintln(errw, err)
+		}
+		fmt.Fprintf(errw, "written: %s\n", strings.Join(written, ", "))
 	}
-	fmt.Fprintf(errw, "written: %s\n", strings.Join(written, ", "))
-	return 3
+	fmt.Fprint(out, dynamicText)
+	if !passed {
+		return 3
+	}
+	return 0
 }
 
 // renaming is a file that a rename changes: its content before and after.
@@ -412,22 +452,22 @@ type renaming struct {
 	before, after []byte
 }
 
-// renamed is the files that renaming the symbol of q to name changes, by the edits of the provider.
-func (n *Navigator) renamed(q Question, name string) ([]renaming, error) {
+// renamed is the provider, changed files and unresolved member accesses for renaming the symbol of q to name.
+func (n *Navigator) renamed(q Question, name string, dynamic bool) (provider, []renaming, []agentlsp.Location, error) {
 	l, ix, pos, err := n.at(q)
 	if err != nil {
-		return nil, err
+		return nil, nil, nil, err
 	}
-	r, err := ix.Rename(pos, name)
+	r, err := ix.Rename(pos, name, agentlsp.RenameOptions{Dynamic: dynamic})
 	if err != nil {
-		return nil, err
+		return nil, nil, nil, err
 	}
 	if len(r.Edits) == 0 {
-		return nil, errors.New("no symbol to rename")
+		return nil, nil, nil, errors.New("no symbol to rename")
 	}
 	sameText, err := l.sameText(ix, pos)
 	if err != nil {
-		return nil, err
+		return nil, nil, nil, err
 	}
 	type fileEdits struct {
 		file   string
@@ -443,7 +483,7 @@ func (n *Navigator) renamed(q Question, name string) ([]renaming, error) {
 		path := n.rel(ix, r.Edits[i].File)
 		before, err := os.ReadFile(path)
 		if err != nil {
-			return nil, err
+			return nil, nil, nil, err
 		}
 		groups = append(groups, fileEdits{
 			file:   r.Edits[i].File,
@@ -468,17 +508,17 @@ func (n *Navigator) renamed(q Question, name string) ([]renaming, error) {
 		old = string(anchor.before[start:end])
 	}
 	if !ok || !l.word.isWord(old) {
-		return nil, fmt.Errorf("%s:%d:%d: %q is not there; the file changed after it was read", anchor.path, e0.Line, e0.Column, old)
+		return nil, nil, nil, fmt.Errorf("%s:%d:%d: %q is not there; the file changed after it was read", anchor.path, e0.Line, e0.Column, old)
 	}
 	files := make([]renaming, 0, len(groups))
 	for _, g := range groups {
 		after, err := apply(g.path, g.before, g.starts, g.edits, old, l.word, sameText)
 		if err != nil {
-			return nil, err
+			return nil, nil, nil, err
 		}
 		files = append(files, renaming{g.path, g.before, after})
 	}
-	return files, nil
+	return ix, files, r.Dynamic, nil
 }
 
 // apply is raw, the content of the file at path, with edits, in order, each of which must replace a whole word
