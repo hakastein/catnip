@@ -95,6 +95,15 @@ class Box
     protected function count(): int { return count($this->items); }
 }
 `,
+	"src/Demo/SubBox.php": `<?php
+
+namespace Demo;
+
+class SubBox extends Box
+{
+    public function all(): array { return $this->items(); }
+}
+`,
 	"Decl.php": `<?php
 class Gauge
 {
@@ -184,9 +193,11 @@ var (
 	phpSaveUse      = at("src/Shop/Cart.php", 21, "        $s->save($this);")
 	phpMemSave      = at("src/Shop/Store.php", 17, "    public function save(Cart $c): void {}")
 	phpDiskSave     = at("src/Shop/Store.php", 22, "    public function save(Cart $c): void {}")
+	phpBoxTagConst  = at("src/Demo/Box.php", 7, "    public const TAG = 'box';")
 	phpBoxItemsProp = at("src/Demo/Box.php", 8, "    protected array $items = [];")
 	phpBoxItemsMeth = at("src/Demo/Box.php", 9, "    protected function items(): array { return $this->items; }")
 	phpBoxCountMeth = at("src/Demo/Box.php", 10, "    protected function count(): int { return count($this->items); }")
+	phpSubBoxAll    = at("src/Demo/SubBox.php", 7, "    public function all(): array { return $this->items(); }")
 	phpGaugeLow     = at("Decl.php", 4, "    public $low,")
 	phpGaugeHigh    = phpGaugeLow + at("Decl.php", 5, "           $high;")
 	phpGaugeUnit    = at("Decl.php", 7, "    #[Attr]") + at("Decl.php", 8, "    public int $unit = 0;")
@@ -218,16 +229,22 @@ func TestPHPDef(t *testing.T) {
 			out: `\Cart` + "\n", errs: `\Cart: no declaration found` + "\n"},
 		{name: "property with dollar sign", args: []string{"Cart::$items"},
 			out: "Cart::$items\n" + phpCartItemsDecl, answered: true},
-		{name: "property without dollar sign", args: []string{"Cart::items"},
-			out: "Cart::items\n" + phpCartItemsDecl, answered: true},
+		{name: "without dollar sign ignores property", args: []string{"Cart::items"},
+			out: "Cart::items\n", errs: "Cart::items: no declaration found\n"},
 		{name: "dollar sign ignores method of the same name", args: []string{"Box::$count"},
 			out: "Box::$count\n", errs: "Box::$count: no declaration found\n"},
 		{name: "dollar sign ignores class constant of the same name", args: []string{"Box::$TAG"},
 			out: "Box::$TAG\n", errs: "Box::$TAG: no declaration found\n"},
+		{name: "without dollar sign matches class constant", args: []string{"Box::TAG"},
+			out: "Box::TAG\n" + phpBoxTagConst, answered: true},
 		{name: "dollar sign picks property over method of the same name", args: []string{"Box::$items"},
 			out: "Box::$items\n" + phpBoxItemsProp, answered: true},
-		{name: "without dollar sign returns both property and method", args: []string{"Box::items"},
-			out: "Box::items\n" + phpBoxItemsProp + phpBoxItemsMeth, answered: true},
+		{name: "without dollar sign picks method over property of the same name", args: []string{"Box::items"},
+			out: "Box::items\n" + phpBoxItemsMeth, answered: true},
+		{name: "namespaced without dollar sign picks method over property", args: []string{`Demo\Box::items`},
+			out: `Demo\Box::items` + "\n" + phpBoxItemsMeth, answered: true},
+		{name: "bare name matches property", args: []string{"low"},
+			out: "low\n" + phpGaugeLow, answered: true},
 		{name: "vendor file uses project root, not package composer.json", args: []string{"vendor/acme/lib/src/X.php:11", "$c->add"},
 			out: "vendor/acme/lib/src/X.php:11 $c->add\n" + phpCartAddDecl, answered: true},
 		{name: "catnipignore hides Legacy class", args: []string{"Old"},
@@ -296,6 +313,8 @@ func TestPHPRef(t *testing.T) {
 			out: "Cart::add\n" + at("vendor/acme/lib/src/X.php", 11, "        $c->add('x');"), answered: true},
 		{name: "dollar sign disambiguates property from method of same name", args: []string{"Box::$items"}, limit: 60,
 			out: "Box::$items\n" + phpBoxItemsMeth + phpBoxCountMeth, answered: true},
+		{name: "without dollar sign disambiguates method from property of same name", args: []string{"Box::items"}, limit: 60,
+			out: "Box::items\n" + phpSubBoxAll, answered: true},
 		{name: "unresolved call position", args: []string{"src/Mailer.php:12", "$mailer->send"}, limit: 60,
 			out: "src/Mailer.php:12 $mailer->send\n", errs: "src/Mailer.php:12 $mailer->send: no declaration found\n"},
 		{name: "unused function by position", args: []string{"src/Mailer.php:10", "notify"}, limit: 60,
@@ -345,15 +364,19 @@ func TestPHPShow(t *testing.T) {
 			want: []view.Target{{Path: "src/Shop/Cart.php", From: 10, To: 11}}},
 		{name: "property name case-sensitive", target: view.Target{Path: "src/Shop/Cart.php", Symbol: "cart::$ITEMS"},
 			err: `no symbol "cart::$ITEMS" in src/Shop/Cart.php; catnip show src/Shop/Cart.php --outline lists its declarations`},
-		{name: "property without dollar", target: view.Target{Path: "src/Shop/Cart.php", Symbol: "Cart::items"},
-			want: []view.Target{{Path: "src/Shop/Cart.php", From: 10, To: 11}}},
+		{name: "without dollar ignores property", target: view.Target{Path: "src/Shop/Cart.php", Symbol: "Cart::items"},
+			err: `no symbol "Cart::items" in src/Shop/Cart.php; catnip show src/Shop/Cart.php --outline lists its declarations`},
 		{name: "dollar ignores method", target: view.Target{Path: "src/Demo/Box.php", Symbol: "Box::$count"},
 			err: `no symbol "Box::$count" in src/Demo/Box.php; catnip show src/Demo/Box.php --outline lists its declarations`},
 		{name: "dollar ignores class constant", target: view.Target{Path: "src/Demo/Box.php", Symbol: "Box::$TAG"},
 			err: `no symbol "Box::$TAG" in src/Demo/Box.php; catnip show src/Demo/Box.php --outline lists its declarations`},
+		{name: "without dollar matches class constant", target: view.Target{Path: "src/Demo/Box.php", Symbol: "Box::TAG"},
+			want: []view.Target{{Path: "src/Demo/Box.php", From: 7, To: 7}}},
 		{name: "dollar picks only property when method shares name", target: view.Target{Path: "src/Demo/Box.php", Symbol: "Box::$items"},
 			want: []view.Target{{Path: "src/Demo/Box.php", From: 8, To: 8}}},
-		{name: "without dollar returns property and method", target: view.Target{Path: "src/Demo/Box.php", Symbol: "Box::items"},
+		{name: "without dollar picks only method when property shares name", target: view.Target{Path: "src/Demo/Box.php", Symbol: "Box::items"},
+			want: []view.Target{{Path: "src/Demo/Box.php", From: 9, To: 9}}},
+		{name: "bare name matches both property and method", target: view.Target{Path: "src/Demo/Box.php", Symbol: "items"},
 			want: []view.Target{{Path: "src/Demo/Box.php", From: 8, To: 8}, {Path: "src/Demo/Box.php", From: 9, To: 9}}},
 		{name: "namespaced class and method", target: view.Target{Path: "src/Demo/Box.php", Symbol: `Demo\Box::count`},
 			want: []view.Target{{Path: "src/Demo/Box.php", From: 10, To: 10}}},
@@ -363,6 +386,10 @@ func TestPHPShow(t *testing.T) {
 			want: []view.Target{{Path: "src/Demo/Box.php", From: 10, To: 10}}},
 		{name: "namespaced property with dollar", target: view.Target{Path: "src/Demo/Box.php", Symbol: `Demo\Box::$items`},
 			want: []view.Target{{Path: "src/Demo/Box.php", From: 8, To: 8}}},
+		{name: "namespaced without dollar picks only method", target: view.Target{Path: "src/Demo/Box.php", Symbol: `Demo\Box::items`},
+			want: []view.Target{{Path: "src/Demo/Box.php", From: 9, To: 9}}},
+		{name: "namespaced without dollar ignores property", target: view.Target{Path: "src/Shop/Cart.php", Symbol: `Shop\Cart::items`},
+			err: `no symbol "Shop\\Cart::items" in src/Shop/Cart.php; catnip show src/Shop/Cart.php --outline lists its declarations`},
 		{name: "namespaced dollar ignores method", target: view.Target{Path: "src/Demo/Box.php", Symbol: `Demo\Box::$count`},
 			err: `no symbol "Demo\\Box::$count" in src/Demo/Box.php; catnip show src/Demo/Box.php --outline lists its declarations`},
 		{name: "namespaced class alone", target: view.Target{Path: "src/Demo/Box.php", Symbol: `Demo\Box`},

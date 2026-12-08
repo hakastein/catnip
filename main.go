@@ -105,8 +105,10 @@ usage: catnip show [flags] <path>[:<from>-<to> | :<line>[:<column> | #<hash>] | 
   <path>:<line>#<hash>      the same by the address of the line; it must not have changed
   <path>::<symbol>          each Go or PHP declaration named <symbol> in the file (Go: Func,
                             Type, Type.Method, Type.Field; PHP: add, Cart::add, Cart::$items,
-                            e.g. src/Cart.php::Cart::add) from its doc comment to its end;
-                            declarations are separated by an empty line
+                            e.g. src/Cart.php::Cart::add; after ::, $ names a property only
+                            and without $ names a method, class constant or enum case) from
+                            its doc comment to its end; declarations are separated by an
+                            empty line
 Several targets print one after another, each block after a line with the target as given,
 blocks separated by an empty line; a target that does not print gives its reason on stderr.
 
@@ -159,9 +161,11 @@ usage: catnip def [--body] <question>...
   <path>:<line>:<column> <expression>  the expression that covers the column, in bytes from 1
   <path>:<line>#<hash> <expression>    the line by its address; it must not have changed
   <name>                               Go: Func, Type.Method, pkg.Func, pkg.Type.Method;
-                                       PHP: Cart::add, 'Shop\Cart', 'Cart::$items'; a bare
-                                       name matches the last segment of qualified names;
-                                       a leading \ ('\Shop\Cart') matches the full name only
+                                       PHP: Cart::add, 'Shop\Cart', 'Cart::$items' (after ::,
+                                       $ names a property only; without $ names a method,
+                                       class constant or enum case); a bare name matches the
+                                       last segment of qualified names of any kind; a leading
+                                       \ ('\Shop\Cart') matches the full name only
 
 examples:
   catnip def 'Shop\Cart'
@@ -188,10 +192,12 @@ usage: catnip ref [--limit <n>] <question>...
   <path>:<line>:<column> <expression>  the expression that covers the column, in bytes from 1
   <path>:<line>#<hash> <expression>    the line by its address; it must not have changed
   <name>                               Go: Func, Type.Method, pkg.Func, pkg.Type.Method;
-                                       PHP: Cart::add, 'Shop\Cart', 'Cart::$items'; a bare
-                                       name matches the last segment of qualified names, a
-                                       leading \ ('\Shop\Cart') matches the full name only;
-                                       the name must match one declaration
+                                       PHP: Cart::add, 'Shop\Cart', 'Cart::$items' (after ::,
+                                       $ names a property only; without $ names a method,
+                                       class constant or enum case); a bare name matches the
+                                       last segment of qualified names of any kind, a leading
+                                       \ ('\Shop\Cart') matches the full name only; the name
+                                       must match one declaration
 
 example:
   catnip ref Cart::add

@@ -711,25 +711,28 @@ func goLookup(ix provider, name string) ([]agentlsp.Symbol, error) {
 }
 
 func phpLookup(ix provider, name string) ([]agentlsp.Symbol, error) {
-	q, propOnly := phpParseSymbol(name)
+	q, kind := phpParseSymbol(name)
 	syms, err := ix.Symbols(q)
-	if err != nil || !propOnly {
-		return syms, err
+	if err != nil {
+		return nil, err
 	}
 	return slices.DeleteFunc(syms, func(s agentlsp.Symbol) bool {
-		return s.Kind != agentlsp.KindProperty
+		return !kind(s.Kind)
 	}), nil
 }
 
-// phpParseSymbol strips a leading "$" from the member part after "::" (Cart::$items -> Cart::items, propOnly=true),
-// since agent-lsp names PHP properties without "$" and "$" in PHP denotes a property only.
-func phpParseSymbol(name string) (query string, propOnly bool) {
-	if cls, member, found := strings.Cut(name, "::"); found {
-		if prop, ok := strings.CutPrefix(member, "$"); ok {
-			return cls + "::" + prop, true
-		}
+// phpParseSymbol splits a PHP name query into the query for Symbols and the kinds it names: a member after "::"
+// with "$" is a property (Cart::$items -> Cart::items), without "$" a method, a class constant or an enum case;
+// a name without "::" matches any kind.
+func phpParseSymbol(name string) (query string, kind func(agentlsp.Kind) bool) {
+	cls, member, hasClass := strings.Cut(name, "::")
+	if !hasClass {
+		return name, func(agentlsp.Kind) bool { return true }
 	}
-	return name, false
+	if prop, ok := strings.CutPrefix(member, "$"); ok {
+		return cls + "::" + prop, func(k agentlsp.Kind) bool { return k == agentlsp.KindProperty }
+	}
+	return name, func(k agentlsp.Kind) bool { return k != agentlsp.KindProperty }
 }
 
 func goShow(ix provider, file, want string) ([]agentlsp.Symbol, error) {
@@ -743,7 +746,7 @@ func goShow(ix provider, file, want string) ([]agentlsp.Symbol, error) {
 }
 
 // phpShow resolves a PHP show symbol in file: names with a namespace ("\") resolve through Symbols filtered to file,
-// others match Outline entries following PHP case rules; "$" after "::" restricts to KindProperty.
+// others match Outline entries following PHP case and member-syntax rules.
 func phpShow(ix provider, file, want string) ([]agentlsp.Symbol, error) {
 	if strings.Contains(want, `\`) {
 		if _, err := ix.Outline(file); err != nil {
@@ -767,24 +770,22 @@ func phpShow(ix provider, file, want string) ([]agentlsp.Symbol, error) {
 	}), nil
 }
 
-// phpMatchShow matches an unqualified PHP show symbol (add, Cart::add, Cart::$items, Cart::items) against s,
-// following PHP case rules: classes, functions and methods are ASCII case-insensitive; constants and properties are
-// case-sensitive; "$" after "::" matches KindProperty only.
+// phpMatchShow matches an unqualified PHP show symbol (add, Cart::add, Cart::$items) against s, following PHP
+// case and member-syntax rules: classes, functions and methods are ASCII case-insensitive, constants and properties
+// are case-sensitive; after "::", "$" matches KindProperty only and its absence excludes KindProperty.
 func phpMatchShow(want string, s agentlsp.Symbol) bool {
-	cls, member, hasClass := strings.Cut(want, "::")
-	if hasClass {
-		if prop, ok := strings.CutPrefix(member, "$"); ok {
-			return s.Kind == agentlsp.KindProperty && s.Container != "" && phpFoldEqual(cls, s.Container) && prop == s.Name
-		}
+	q, kind := phpParseSymbol(want)
+	if !kind(s.Kind) {
+		return false
 	}
 	sameName := exactText
 	if phpCaseInsensitive(s.Kind) {
 		sameName = phpFoldEqual
 	}
-	if hasClass {
+	if cls, member, hasClass := strings.Cut(q, "::"); hasClass {
 		return s.Container != "" && phpFoldEqual(cls, s.Container) && sameName(member, s.Name)
 	}
-	return sameName(want, s.Name)
+	return sameName(q, s.Name)
 }
 
 // at is the language, provider and position of the question's expression.
