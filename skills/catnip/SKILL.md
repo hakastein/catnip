@@ -155,7 +155,7 @@ catnip rename app/Models/Order.php:12 total sum
 In Go, files of every platform (`*_windows.go`) are renamed too, and with an interface method the methods of the types
 the code converts to the interface. In PHP, only places that resolve to the symbol are edited, and symbols declared or
 used in Composer dependencies (`config.vendor-dir` and directories with `composer/installed.json`) or stubs are refused;
-a project directory named `vendor` without a Composer install is project code and is renamed. A refusal (the name
+another directory named `vendor` without `composer/installed.json` is project code and is renamed. A refusal (the name
 conflicts, the symbol is not of the project) writes nothing; the changed lines and the fixers and checks print per file
 as after `edit`.
 
