@@ -316,6 +316,10 @@ func TestRef(t *testing.T) {
 			errs: "Save: 3 declarations; ask about one of them by its address:\n" + at("cart/store.go", 5, "\tSave(c *Cart) error") +
 				saveImpl + diskImpl},
 		{name: "no uses", args: []string{"Total"}, limit: 60, out: "Total\n", errs: "Total: no uses found\n"},
+		{name: "no uses by position", args: []string{"cart/cart.go:17", "Total"}, limit: 60,
+			out: "cart/cart.go:17 Total\n", errs: "cart/cart.go:17 Total: no uses found\n"},
+		{name: "position without a symbol", args: []string{"cart/cart.go:10", "puts"}, limit: 60,
+			out: "cart/cart.go:10 puts\n", errs: "cart/cart.go:10 puts: no declaration found\n"},
 		{name: "a module of go.work outside its directory is of the project", args: []string{"Hello"}, limit: 60,
 			out: "Hello\n" + at("../ext/ext.go", 5, "func Again() { Hello() }"), answered: true},
 	}

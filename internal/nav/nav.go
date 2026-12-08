@@ -277,6 +277,15 @@ func (n *Navigator) ref(q Question, limit int) (string, error) {
 		return "", err
 	}
 	if len(refs.Uses)+len(refs.Implementations) == 0 {
+		if q.Name == "" {
+			decls, err := ix.Definition(pos)
+			if err != nil {
+				return "", err
+			}
+			if len(decls) == 0 {
+				return "", errors.New("no declaration found")
+			}
+		}
 		return "", errors.New("no uses found")
 	}
 	groups := []struct {

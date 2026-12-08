@@ -110,6 +110,20 @@ class Gauge3
            $c;
 }
 `,
+	"src/Mailer.php": `<?php
+
+final class Mailer
+{
+    public function send(): void
+    {
+    }
+}
+
+function notify($mailer): void
+{
+    $mailer->send();
+}
+`,
 	"src/Legacy/Old.php": `<?php
 
 namespace Legacy;
@@ -271,6 +285,12 @@ func TestPHPRef(t *testing.T) {
 			out: "Cart::add\n" + at("vendor/acme/lib/src/X.php", 11, "        $c->add('x');"), answered: true},
 		{name: "dollar sign disambiguates property from method of same name", args: []string{"Box::$items"}, limit: 60,
 			out: "Box::$items\n" + phpBoxItemsMeth + phpBoxCountMeth, answered: true},
+		{name: "unresolved call position", args: []string{"src/Mailer.php:12", "$mailer->send"}, limit: 60,
+			out: "src/Mailer.php:12 $mailer->send\n", errs: "src/Mailer.php:12 $mailer->send: no declaration found\n"},
+		{name: "unused function by position", args: []string{"src/Mailer.php:10", "notify"}, limit: 60,
+			out: "src/Mailer.php:10 notify\n", errs: "src/Mailer.php:10 notify: no uses found\n"},
+		{name: "unused method by name", args: []string{"Mailer::send"}, limit: 60,
+			out: "Mailer::send\n", errs: "Mailer::send: no uses found\n"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

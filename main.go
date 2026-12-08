@@ -197,8 +197,8 @@ flags:
   --limit <n>  lines of an answer instead of 60: first a line of each file, then the rest
 
 exit: 0 every question answered; 1 a question has no answer: the line changed, the expression
-  is not on it or stands there more than once, the name names no declaration or several, no
-  uses; the other questions are answered; 2 bad arguments
+  is not on it or stands there more than once, no declaration (for a name or a position),
+  several declarations for a name, no uses; the other questions are answered; 2 bad arguments
 `
 
 const renameHelp = `catnip rename renames a Go or PHP symbol and its uses in every file of its project.
