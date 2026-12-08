@@ -164,9 +164,9 @@ func (n *Navigator) Close() error {
 }
 
 // Def answers the questions in order. Each answer is a block: the question, then the lines of its declarations
-// as <path>:<line>#<hash>: <text>, the doc comment and the signature, with body the whole declaration. Blocks are
-// separated by an empty line. A question without an answer keeps its line, and the reason goes to errw. Def reports
-// whether every question was answered.
+// as <path>:<line>#<hash>: <text>, from the doc comment through the signature and the line of its name, with body
+// the whole declaration. Blocks are separated by an empty line. A question without an answer keeps its line, and
+// the reason goes to errw. Def reports whether every question was answered.
 func (n *Navigator) Def(qs []Question, body bool, out, errw io.Writer) bool {
 	return n.answer(qs, out, errw, func(q Question) (string, error) { return n.def(q, body) })
 }
@@ -1185,9 +1185,10 @@ func (n *Navigator) line(b *strings.Builder, ix provider, path string, lines []s
 	fmt.Fprintf(b, "%s:%d#%s: %s\n", n.rel(ix, path), l, edit.Hash(lines[l-1]), lines[l-1])
 }
 
-// declLines is the lines of d: from its doc comment to the end of its signature, with body to its end.
+// declLines is the lines of d: from its doc comment to the end of its signature or the line of its name, whichever is
+// later; with body to its end.
 func declLines(d agentlsp.Declaration, body bool) (from, to int) {
-	from, to = d.Range.Line, d.Range.Line+strings.Count(d.Signature, "\n")
+	from, to = d.Range.Line, max(d.Range.Line+strings.Count(d.Signature, "\n"), d.Location.EndLine)
 	if d.Doc != "" {
 		from -= strings.Count(d.Doc, "\n") + 1
 	}

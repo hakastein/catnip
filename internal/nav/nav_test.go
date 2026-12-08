@@ -91,6 +91,13 @@ func main() {
 }
 `,
 	"notes.txt": "Add\n",
+	"cart/gauge.go": `package cart
+
+type G struct {
+	A,
+	B int
+}
+`,
 	// an interface method with an implementation and a use in a file of one platform, with a BOM and CRLF
 	"cart/clock.go":         clockGo,
 	"cart/clock_windows.go": clockWindows,
@@ -179,6 +186,9 @@ func TestDef(t *testing.T) {
 		{name: "qualified name", args: []string{"cart.Cart.Add"}, out: "cart.Cart.Add\n" + addDecl, answered: true},
 		{name: "multi-line signature", args: []string{"Total"}, out: "Total\n" + at("cart/cart.go", 16, "// Total sums the prices.") +
 			at("cart/cart.go", 17, "func Total(") + at("cart/cart.go", 18, "\tprices ...int,") + at("cart/cart.go", 19, ") int {"), answered: true},
+		{name: "grouped struct field first name", args: []string{"G.A"}, out: "G.A\n" + at("cart/gauge.go", 4, "\tA,"), answered: true},
+		{name: "grouped struct field second name", args: []string{"G.B"},
+			out: "G.B\n" + at("cart/gauge.go", 4, "\tA,") + at("cart/gauge.go", 5, "\tB int"), answered: true},
 		{name: "go.work above the nearest go.mod", args: []string{"pay/pay.go:6", "cart.Cart"}, out: "pay/pay.go:6 cart.Cart\n" + cartDecl, answered: true},
 		{name: "vendor directory of another root", args: []string{"../vend/main.go:5", "dep.Helper"}, out: "../vend/main.go:5 dep.Helper\n" +
 			at("../vend/vendor/example.com/dep/dep.go", 3, "// Helper helps.") +

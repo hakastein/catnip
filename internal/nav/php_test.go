@@ -94,6 +94,22 @@ class Box
     protected function count(): int { return count($this->items); }
 }
 `,
+	"Decl.php": `<?php
+class Gauge
+{
+    public $low,
+           $high;
+}
+`,
+	"Three.php": `<?php
+class Gauge3
+{
+    /** Levels. */
+    public $a,
+           $b,
+           $c;
+}
+`,
 	"src/Legacy/Old.php": `<?php
 
 namespace Legacy;
@@ -153,6 +169,12 @@ var (
 	phpBoxItemsProp = at("src/Demo/Box.php", 8, "    protected array $items = [];")
 	phpBoxItemsMeth = at("src/Demo/Box.php", 9, "    protected function items(): array { return $this->items; }")
 	phpBoxCountMeth = at("src/Demo/Box.php", 10, "    protected function count(): int { return count($this->items); }")
+	phpGaugeLow     = at("Decl.php", 4, "    public $low,")
+	phpGaugeHigh    = phpGaugeLow + at("Decl.php", 5, "           $high;")
+	phpGauge3C      = at("Three.php", 4, "    /** Levels. */") +
+		at("Three.php", 5, "    public $a,") +
+		at("Three.php", 6, "           $b,") +
+		at("Three.php", 7, "           $c;")
 )
 
 func TestPHPDef(t *testing.T) {
@@ -187,6 +209,14 @@ func TestPHPDef(t *testing.T) {
 			out: "vendor/acme/lib/src/X.php:11 $c->add\n" + phpCartAddDecl, answered: true},
 		{name: "catnipignore hides Legacy class", args: []string{"Old"},
 			out: "Old\n", errs: "Old: no declaration found\n"},
+		{name: "grouped property first name", args: []string{"Gauge::$low"},
+			out: "Gauge::$low\n" + phpGaugeLow, answered: true},
+		{name: "grouped property second name", args: []string{"Gauge::$high"},
+			out: "Gauge::$high\n" + phpGaugeHigh, answered: true},
+		{name: "grouped property with docblock to third name", args: []string{"Gauge3::$c"},
+			out: "Gauge3::$c\n" + phpGauge3C, answered: true},
+		{name: "grouped property body", args: []string{"Gauge::$high"}, body: true,
+			out: "Gauge::$high\n" + phpGaugeHigh, answered: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

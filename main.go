@@ -146,11 +146,12 @@ flags:
   --skip-checks    run no fixers and checks: for a file not meant to pass them yet
 ` + exitCodes
 
-const defHelp = `catnip def prints where a Go or PHP symbol is declared: its doc comment and signature, each line as
-<path>:<line>#<hash>: <text>, the address catnip show and edit take. The symbol is the last word of an
-expression from the line of a position, or a name. Each question gets a block: the question, then the
-lines of its declarations; blocks are separated by an empty line. Paths are relative to the current
-directory; a declaration outside the project has an absolute path.
+const defHelp = `catnip def prints where a Go or PHP symbol is declared: from its doc comment through its signature
+and the line of its name, each line as <path>:<line>#<hash>: <text>, the address catnip show and edit
+take. The symbol is the last word of an expression from the line of a position, or a name. Each
+question gets a block: the question, then the lines of its declarations; blocks are separated by an
+empty line. Paths are relative to the current directory; a declaration outside the project has an
+absolute path.
 
 usage: catnip def [--body] <question>...
   <path>:<line> <expression>           the expression stands on the line once
