@@ -99,6 +99,9 @@ class Gauge
 {
     public $low,
            $high;
+
+    #[Attr]
+    public int $unit = 0;
 }
 `,
 	"Three.php": `<?php
@@ -185,6 +188,7 @@ var (
 	phpBoxCountMeth = at("src/Demo/Box.php", 10, "    protected function count(): int { return count($this->items); }")
 	phpGaugeLow     = at("Decl.php", 4, "    public $low,")
 	phpGaugeHigh    = phpGaugeLow + at("Decl.php", 5, "           $high;")
+	phpGaugeUnit    = at("Decl.php", 7, "    #[Attr]") + at("Decl.php", 8, "    public int $unit = 0;")
 	phpGauge3C      = at("Three.php", 4, "    /** Levels. */") +
 		at("Three.php", 5, "    public $a,") +
 		at("Three.php", 6, "           $b,") +
@@ -231,6 +235,8 @@ func TestPHPDef(t *testing.T) {
 			out: "Gauge3::$c\n" + phpGauge3C, answered: true},
 		{name: "grouped property body", args: []string{"Gauge::$high"}, body: true,
 			out: "Gauge::$high\n" + phpGaugeHigh, answered: true},
+		{name: "property with attribute on its own line", args: []string{"Gauge::$unit"},
+			out: "Gauge::$unit\n" + phpGaugeUnit, answered: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

@@ -68,9 +68,9 @@ catnip write [--skip-checks] <path> < content
 catnip def [--body] <path>:<line>[:<column> | #<hash>] <expression>... | <name>...
   print where the Go or PHP symbol at the last word of the expression from the line is
   declared, or the one named <name> (Go: Func, Type.Method, pkg.Func; PHP: Cart::add,
-  'Shop\Cart', 'Cart::$items'): its doc comment and signature, with --body the whole
-  declaration, each line after its address; one block per question; exit 1 when a
-  question has no answer
+  'Shop\Cart', 'Cart::$items'): from its doc comment through its signature and the line
+  of its name, with --body the whole declaration, each line after its address; one block
+  per question; exit 1 when a question has no answer
 
 catnip ref [--limit <n>] <path>:<line>[:<column> | #<hash>] <expression>... | <name>...
   print the uses of the Go or PHP symbol at the last word of the expression from the line,
