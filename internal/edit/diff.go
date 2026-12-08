@@ -47,3 +47,32 @@ func Diff(path string, before, after []byte) string {
 	}
 	return out.String()
 }
+
+// LineAfter maps 1-based line in before to the corresponding 1-based line in after, clamped to [1, len(after lines)].
+// It returns 0 when after has no lines.
+func LineAfter(before, after []byte, line int) int {
+	a, _ := Decode(before)
+	b, _ := Decode(after)
+	al, bl := Lines(a), Lines(b)
+	if len(bl) == 0 {
+		return 0
+	}
+	if line < 1 {
+		return 1
+	}
+	i := line - 1
+	for _, c := range difflib.NewMatcher(al, bl).GetOpCodes() {
+		if i < c.I1 || i >= c.I2 {
+			continue
+		}
+		switch c.Tag {
+		case 'e':
+			return c.J1 + (i - c.I1) + 1
+		case 'r':
+			return c.J1 + min(i-c.I1, c.J2-c.J1-1) + 1
+		case 'd':
+			return min(c.J1+1, len(bl))
+		}
+	}
+	return len(bl)
+}

@@ -78,7 +78,7 @@ catnip ref [--limit <n>] <path>:<line>[:<column> | #<hash>] <expression>... | <n
   it, by file, each line after its address; one block per question; exit 1 when a question
   has no answer
 
-catnip rename [--dynamic] [--limit <n>] <path>:<line>[:<column> | #<hash>] <expression> <new name>
+catnip rename [--dynamic] [--limit <n>] [--show-fix-diff] <path>:<line>[:<column> | #<hash>] <expression> <new name>
   rename the Go or PHP symbol at the last word of the expression from the line in every
   file of its project; nothing is written unless every edit matches; prints what changed
   and runs the fixers and checks configured for each changed file; in PHP prints unresolved
@@ -220,8 +220,8 @@ a private member renames on its own. Only places that resolve to the symbol are 
 including callback and name strings of known functions and PHPDoc; an explicit "use ... as"
 alias stays as is while its target is updated. Accesses in project code to a member with the
 same name and kind that resolve to no symbol print after the changed lines as
-"dynamic: <path>:<line>#<hash>: <text>", grouped by file as ref does; --dynamic renames them
-too and prints no dynamic list.
+"dynamic: <path>:<line>#<hash>: <text>" with addresses after writing and fixers, grouped by
+file as ref does; --dynamic renames them too and prints no dynamic list.
 
 usage: catnip rename [flags] <position> <expression> <new name>
   <path>:<line> <expression>           the expression stands on the line once

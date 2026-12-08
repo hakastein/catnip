@@ -536,7 +536,7 @@ func TestPHPRename(t *testing.T) {
 			n := nav.New(dir)
 			var out, errs bytes.Buffer
 
-			code := n.Rename(qs[0], tt.newName, nav.RenameOptions{}, &out, &errs)
+			code := n.Rename(qs[0], tt.newName, nav.RenameOptions{Limit: 60}, &out, &errs)
 
 			require.NoError(t, n.Close())
 			assert.Equal(t, tt.code, code)
@@ -576,7 +576,7 @@ func TestPHPRenameFileChangedAfterIndex(t *testing.T) {
 	out.Reset()
 	errs.Reset()
 
-	code := second.Rename(qs[0], "Trolley", nav.RenameOptions{}, &out, &errs)
+	code := second.Rename(qs[0], "Trolley", nav.RenameOptions{Limit: 60}, &out, &errs)
 
 	require.NoError(t, second.Close())
 	assert.Equal(t, 1, code)
@@ -621,7 +621,7 @@ func TestPHPRenamePropertyCaseChangeRefused(t *testing.T) {
 	out.Reset()
 	errs.Reset()
 
-	code := second.Rename(qs[0], "things", nav.RenameOptions{}, &out, &errs)
+	code := second.Rename(qs[0], "things", nav.RenameOptions{Limit: 60}, &out, &errs)
 
 	require.NoError(t, second.Close())
 	assert.Equal(t, 1, code)
@@ -643,7 +643,7 @@ func TestPHPRenameHighByteIdent(t *testing.T) {
 	n := nav.New(dir)
 	var out, errs bytes.Buffer
 
-	code := n.Rename(qs[0], "run😀", nav.RenameOptions{}, &out, &errs)
+	code := n.Rename(qs[0], "run😀", nav.RenameOptions{Limit: 60}, &out, &errs)
 
 	require.NoError(t, n.Close())
 	assert.Equal(t, 0, code, errs.String())
@@ -1028,7 +1028,7 @@ func TestPHPRenameNonASCIIFoldRefused(t *testing.T) {
 	out.Reset()
 	errs.Reset()
 
-	code := second.Rename(qs[0], "tick", nav.RenameOptions{}, &out, &errs)
+	code := second.Rename(qs[0], "tick", nav.RenameOptions{Limit: 60}, &out, &errs)
 
 	require.NoError(t, second.Close())
 	assert.Equal(t, 1, code)
@@ -1077,6 +1077,7 @@ func TestPHPRenameDynamic(t *testing.T) {
 		{
 			name:    "default prints unresolved member accesses after edits",
 			newName: "persist",
+			opts:    nav.RenameOptions{Limit: 60},
 			config:  `{}`,
 			out:     orderDiff + runResolvedDiff + "dynamic: " + at("src/run.php", 8, "        $work->save();"),
 			code:    0,
@@ -1089,7 +1090,7 @@ func TestPHPRenameDynamic(t *testing.T) {
 		{
 			name:    "dynamic flag renames unresolved places and prints no dynamic list",
 			newName: "persist",
-			opts:    nav.RenameOptions{Dynamic: true},
+			opts:    nav.RenameOptions{Dynamic: true, Limit: 60},
 			config:  `{}`,
 			out:     orderDiff + runDynamicDiff,
 			code:    0,
@@ -1112,14 +1113,32 @@ func TestPHPRenameDynamic(t *testing.T) {
 			name:     "dynamic place on an edited line uses hash after writing",
 			override: map[string]string{"src/run.php": sameLineRun},
 			newName:  "persist",
+			opts:     nav.RenameOptions{Limit: 60},
 			config:   `{}`,
 			out:      orderDiff + sameLineDiff + "dynamic: " + at("src/run.php", 6, "        $order->persist(); $work->save();"),
 			code:     0,
 			files:    map[string]string{"src/run.php": sameLineAfter},
 		},
 		{
+			name:    "fixer inserting a leading line shifts dynamic line number and address",
+			newName: "persist",
+			opts:    nav.RenameOptions{Limit: 60},
+			config:  `{"src/run.php": {"fix": {"head": "{ printf '// top\\n'; cat {file}; } > {file}.tmp && mv {file}.tmp {file}"}}}`,
+			out:     orderDiff + runResolvedDiff + "head: fixed\ndynamic: " + at("src/run.php", 9, "        $work->save();"),
+			code:    0,
+		},
+		{
+			name:    "fixer rewriting the dynamic line keeps line number with new text and hash",
+			newName: "persist",
+			opts:    nav.RenameOptions{Limit: 60},
+			config:  `{"src/run.php": {"fix": {"note": "sed 's|work->save();|work->save(); // kept|' {file} > {file}.tmp && mv {file}.tmp {file}"}}}`,
+			out:     orderDiff + runResolvedDiff + "note: fixed\ndynamic: " + at("src/run.php", 8, "        $work->save(); // kept"),
+			code:    0,
+		},
+		{
 			name:    "failing check still prints dynamic list with code 3",
 			newName: "persist",
+			opts:    nav.RenameOptions{Limit: 60},
 			config:  `{"*.php": {"check": {"no": "false"}}}`,
 			out:     orderDiff + runResolvedDiff + "dynamic: " + at("src/run.php", 8, "        $work->save();"),
 			errs:    strings.Repeat("no: failed\nexit status 1\n", 2) + "written: " + filepath.FromSlash("src/Order.php, src/run.php") + "\n",
@@ -1128,6 +1147,7 @@ func TestPHPRenameDynamic(t *testing.T) {
 		{
 			name:    "refused rename prints no dynamic list",
 			newName: "load",
+			opts:    nav.RenameOptions{Limit: 60},
 			config:  `{}`,
 			errs:    "src/Order.php:5 save: php: rename at <dir>/src/Order.php:5:21: would conflict with method load at <dir>/src/Order.php:9:21\nnothing written\n",
 			code:    1,

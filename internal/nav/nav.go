@@ -47,7 +47,7 @@ type provider interface {
 type RenameOptions struct {
 	ShowFixDiff bool
 	Dynamic     bool
-	Limit       int // max lines of the dynamic list; 0 uses 60
+	Limit       int // max lines of the dynamic list
 }
 
 // Question is one question of def or ref: a position with an expression from its line, or a Name.
@@ -423,12 +423,11 @@ func (n *Navigator) Rename(q Question, name string, opts RenameOptions, out, err
 	}
 	var dynamicText string
 	if !opts.Dynamic && len(dynamic) > 0 {
-		limit := opts.Limit
-		if limit <= 0 {
-			limit = 60
-		}
-		var derr error
-		if dynamicText, derr = n.formatGroups(ix, []locGroup{{prefix: "dynamic: ", files: byFile(dynamic)}}, limit); derr != nil {
+		adjusted, derr := adjustDynamic(files[:len(written)], dynamic)
+		if derr != nil {
+			fmt.Fprintln(errw, derr)
+			passed = false
+		} else if dynamicText, derr = n.formatGroups(ix, []locGroup{{prefix: "dynamic: ", files: byFile(adjusted)}}, opts.Limit); derr != nil {
 			fmt.Fprintln(errw, derr)
 			passed = false
 		}
@@ -446,8 +445,39 @@ func (n *Navigator) Rename(q Question, name string, opts RenameOptions, out, err
 	return 0
 }
 
+// adjustDynamic remaps lines of dynamic locations in written files whose content changed on disk after writing.
+func adjustDynamic(written []renaming, dynamic []agentlsp.Location) ([]agentlsp.Location, error) {
+	byPath := make(map[string]renaming, len(written))
+	for _, f := range written {
+		byPath[filepath.Clean(f.file)] = f
+	}
+	adjusted := slices.Clone(dynamic)
+	finals := map[string][]byte{}
+	for i, loc := range adjusted {
+		clean := filepath.Clean(loc.File)
+		f, ok := byPath[clean]
+		if !ok {
+			continue
+		}
+		final, loaded := finals[clean]
+		if !loaded {
+			var err error
+			final, err = os.ReadFile(loc.File)
+			if err != nil {
+				return nil, err
+			}
+			finals[clean] = final
+		}
+		if !bytes.Equal(final, f.after) {
+			adjusted[i].Line = edit.LineAfter(f.after, final, loc.Line)
+		}
+	}
+	return adjusted, nil
+}
+
 // renaming is a file that a rename changes: its content before and after.
 type renaming struct {
+	file          string
 	path          string
 	before, after []byte
 }
@@ -516,7 +546,7 @@ func (n *Navigator) renamed(q Question, name string, dynamic bool) (provider, []
 		if err != nil {
 			return nil, nil, nil, err
 		}
-		files = append(files, renaming{g.path, g.before, after})
+		files = append(files, renaming{g.file, g.path, g.before, after})
 	}
 	return ix, files, r.Dynamic, nil
 }
