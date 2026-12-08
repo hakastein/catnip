@@ -608,7 +608,7 @@ func TestPHPRenameFileChangedAfterIndex(t *testing.T) {
 	require.NoError(t, second.Close())
 	assert.Equal(t, 1, code)
 	assert.Empty(t, out.String())
-	assert.Equal(t, "src/Shop/Cart.php:7 Cart: "+filepath.FromSlash("src/App/Use.php")+":5:10: \"Cart\" is not there; the file changed after it was read\nnothing written\n", errs.String())
+	assert.Equal(t, "src/Shop/Cart.php:7 Cart: "+filepath.FromSlash("src/App/Use.php")+": the file changed after it was read\nnothing written\n", errs.String())
 	for path, want := range map[string]string{
 		"src/App/Use.php":      mutated,
 		"src/Shop/Cart.php":    base["src/Shop/Cart.php"],
@@ -653,10 +653,120 @@ func TestPHPRenamePropertyCaseChangeRefused(t *testing.T) {
 	require.NoError(t, second.Close())
 	assert.Equal(t, 1, code)
 	assert.Empty(t, out.String())
-	assert.Equal(t, "Box.php:5 $items: Box.php:10:23: \"items\" is not there; the file changed after it was read\nnothing written\n", errs.String())
+	assert.Equal(t, "Box.php:5 $items: Box.php: the file changed after it was read\nnothing written\n", errs.String())
 	got, err := os.ReadFile(boxPath)
 	require.NoError(t, err)
 	assert.Equal(t, mutated, string(got))
+}
+
+func TestPHPRenameParamFamily(t *testing.T) {
+	iface := "<?php\n\ninterface LoggerFactory\n{\n    public function make(string $section, string $subsystem): object;\n}\n"
+	ifaceAfter := strings.Replace(iface, "$section", "$channel", 1)
+	ifaceDiff := filepath.FromSlash("src/LoggerFactory.php:5\n") +
+		"-\t    public function make(string $section, string $subsystem): object;\n" +
+		"+\t    public function make(string $channel, string $subsystem): object;\n"
+
+	tests := []struct {
+		name      string
+		implPath  string
+		implPHP   string
+		implAfter string
+		implDiff  string
+	}{
+		{
+			name:     "implementation renames parameter differently",
+			implPath: "src/RenamedFactory.php",
+			implPHP: "<?php\n\nfinal class RenamedFactory implements LoggerFactory\n{\n" +
+				"    public function make(string $area, string $subsystem): object\n" +
+				"    {\n        return (object) [$area, $subsystem];\n    }\n}\n",
+			implAfter: "<?php\n\nfinal class RenamedFactory implements LoggerFactory\n{\n" +
+				"    public function make(string $channel, string $subsystem): object\n" +
+				"    {\n        return (object) [$channel, $subsystem];\n    }\n}\n",
+			implDiff: filepath.FromSlash("src/RenamedFactory.php:5\n") +
+				"-\t    public function make(string $area, string $subsystem): object\n" +
+				"+\t    public function make(string $channel, string $subsystem): object\n" +
+				filepath.FromSlash("src/RenamedFactory.php:7\n") +
+				"-\t        return (object) [$area, $subsystem];\n" +
+				"+\t        return (object) [$channel, $subsystem];\n",
+		},
+		{
+			name:     "implementation uses variadic parameter",
+			implPath: "src/VariadicFactory.php",
+			implPHP: "<?php\n\nfinal class VariadicFactory implements LoggerFactory\n{\n" +
+				"    public function make(...$arguments): object\n" +
+				"    {\n        return (object) $arguments;\n    }\n}\n",
+			implAfter: "<?php\n\nfinal class VariadicFactory implements LoggerFactory\n{\n" +
+				"    public function make(...$channel): object\n" +
+				"    {\n        return (object) $channel;\n    }\n}\n",
+			implDiff: filepath.FromSlash("src/VariadicFactory.php:5\n") +
+				"-\t    public function make(...$arguments): object\n" +
+				"+\t    public function make(...$channel): object\n" +
+				filepath.FromSlash("src/VariadicFactory.php:7\n") +
+				"-\t        return (object) $arguments;\n" +
+				"+\t        return (object) $channel;\n",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := newFixture(t, map[string]string{
+				"composer.json":         "{}\n",
+				"src/LoggerFactory.php": iface,
+				tt.implPath:             tt.implPHP,
+			})
+			qs, err := nav.Parse("rename", []string{"src/LoggerFactory.php:5", "$section"})
+			require.NoError(t, err)
+			n := nav.New(dir)
+			var out, errs bytes.Buffer
+
+			code := n.Rename(qs[0], "channel", nav.RenameOptions{Limit: 60}, &out, &errs)
+
+			require.NoError(t, n.Close())
+			assert.Equal(t, 0, code, errs.String())
+			assert.Empty(t, errs.String())
+			assert.Equal(t, ifaceDiff+tt.implDiff, out.String())
+			for path, want := range map[string]string{
+				"src/LoggerFactory.php": ifaceAfter,
+				tt.implPath:             tt.implAfter,
+			} {
+				got, err := os.ReadFile(path)
+				require.NoError(t, err)
+				assert.Equal(t, want, string(got), path)
+			}
+		})
+	}
+}
+
+func TestPHPRenameTouchWithoutChange(t *testing.T) {
+	base := loadFixture(t, "phprename")
+	dir := newFixture(t, base)
+	usePath := filepath.Join(dir, filepath.FromSlash("src/App/Use.php"))
+	stamp := time.Now().Truncate(time.Second)
+	require.NoError(t, os.Chtimes(usePath, stamp, stamp))
+
+	qsDef, err := nav.Parse("def", []string{"src/Shop/Cart.php:7", "Cart"})
+	require.NoError(t, err)
+	first := nav.New(dir)
+	var out, errs bytes.Buffer
+	require.True(t, first.Def(qsDef, false, &out, &errs), errs.String())
+	require.NoError(t, first.Close())
+
+	later := stamp.Add(time.Minute)
+	require.NoError(t, os.Chtimes(usePath, later, later))
+
+	qs, err := nav.Parse("rename", []string{"src/Shop/Cart.php:7", "Cart"})
+	require.NoError(t, err)
+	second := nav.New(dir)
+	out.Reset()
+	errs.Reset()
+
+	code := second.Rename(qs[0], "Trolley", nav.RenameOptions{Limit: 60}, &out, &errs)
+
+	require.NoError(t, second.Close())
+	assert.Equal(t, 0, code, errs.String())
+	assert.Empty(t, errs.String())
+	got, err := os.ReadFile(usePath)
+	require.NoError(t, err)
+	assert.Contains(t, string(got), "use Shop\\Trolley;")
 }
 
 func TestPHPRenameHighByteIdent(t *testing.T) {
@@ -1060,7 +1170,7 @@ func TestPHPRenameNonASCIIFoldRefused(t *testing.T) {
 	require.NoError(t, second.Close())
 	assert.Equal(t, 1, code)
 	assert.Empty(t, out.String())
-	assert.Equal(t, "Dial.php:5 s\u017f: Dial.php:9:16: \"s\u017f\" is not there; the file changed after it was read\nnothing written\n", errs.String())
+	assert.Equal(t, "Dial.php:5 s\u017f: Dial.php: the file changed after it was read\nnothing written\n", errs.String())
 	got, err := os.ReadFile(dialPath)
 	require.NoError(t, err)
 	assert.Equal(t, mutated, string(got))

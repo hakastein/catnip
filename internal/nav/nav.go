@@ -7,6 +7,7 @@ package nav
 import (
 	"bytes"
 	"cmp"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -107,15 +108,14 @@ func position(s string) (Question, error) {
 
 // language binds a file extension to its root discovery, agent-lsp index opener and symbol lookup rules.
 type language struct {
-	name     string                                                                   // "Go", "PHP": in errors
-	ext      string                                                                   // ".go", ".php"
-	fileRoot func(dir string) (string, error)                                         // root for a question with a file
-	nameRoot func(dir string) (string, error)                                         // root for a name without a position
-	open     func(root string) (provider, error)                                      // opens the language's index for root
-	lookup   func(ix provider, name string) ([]agentlsp.Symbol, error)                // resolves a name query via Symbols
-	show     func(ix provider, file, sym string) ([]agentlsp.Symbol, error)           // resolves show <file>::<sym>
-	word     wordRule                                                                 // identifier grammar for expressions and Rename
-	sameText func(ix provider, pos agentlsp.Position) (func(a, b string) bool, error) // compares replaced text in Rename
+	name     string                                                         // "Go", "PHP": in errors
+	ext      string                                                         // ".go", ".php"
+	fileRoot func(dir string) (string, error)                               // root for a question with a file
+	nameRoot func(dir string) (string, error)                               // root for a name without a position
+	open     func(root string) (provider, error)                            // opens the language's index for root
+	lookup   func(ix provider, name string) ([]agentlsp.Symbol, error)      // resolves a name query via Symbols
+	show     func(ix provider, file, sym string) ([]agentlsp.Symbol, error) // resolves show <file>::<sym>
+	word     wordRule                                                       // identifier grammar for expressions
 }
 
 var (
@@ -128,7 +128,6 @@ var (
 		lookup:   goLookup,
 		show:     goShow,
 		word:     wordRule{start: goWordStart, cont: goWordCont},
-		sameText: func(provider, agentlsp.Position) (func(a, b string) bool, error) { return exactText, nil },
 	}
 	phpLang = language{
 		name:     "PHP",
@@ -139,7 +138,6 @@ var (
 		lookup:   phpLookup,
 		show:     phpShow,
 		word:     wordRule{start: phpWordStart, cont: phpWordCont},
-		sameText: phpSameText,
 	}
 	languages = []language{goLang, phpLang} // order is the order of answers by name: Go first
 )
@@ -385,13 +383,14 @@ func byFile(locs []agentlsp.Location) []*file {
 }
 
 // Rename renames the symbol of q, a question with a position, to name in every file of its project and returns the
-// exit code of catnip. Before any file is written, every edit must replace the old name in the file as it is, and the
-// config of every file must load. Then the files are written whole, and for each one its changed lines print as edit
-// prints them and the fixers and checks configured for it run. Without opts.Dynamic, unresolved member accesses
-// returned by the provider print after the changed lines as "dynamic: <path>:<line>#<hash>: <text>", up to opts.Limit
-// lines. The codes: 0 written, every check passed; 1 nothing written: the provider refused, or the position or an edit
-// does not match the file; 2 a config is broken, nothing written; 3 written, but a write, a fixer or a check failed,
-// and errw ends with the files written whole.
+// exit code of catnip. Before any file is written, every edited file on disk must match the SHA-256 digest the
+// provider computed the edits from, every edit must fit in its line, and the config of every file must load. Then the
+// files are written whole, and for each one its changed lines print as edit prints them and the fixers and checks
+// configured for it run. Without opts.Dynamic, unresolved member accesses returned by the provider print after the
+// changed lines as "dynamic: <path>:<line>#<hash>: <text>", up to opts.Limit lines. The codes: 0 written, every check
+// passed; 1 nothing written: the provider refused, the position does not match, or a file changed after it was read;
+// 2 a config is broken, nothing written; 3 written, but a write, a fixer or a check failed, and errw ends with the
+// files written whole.
 func (n *Navigator) Rename(q Question, name string, opts RenameOptions, out, errw io.Writer) int {
 	ix, files, dynamic, err := n.renamed(q, name, opts.Dynamic)
 	if err != nil {
@@ -484,7 +483,7 @@ type renaming struct {
 
 // renamed is the provider, changed files and unresolved member accesses for renaming the symbol of q to name.
 func (n *Navigator) renamed(q Question, name string, dynamic bool) (provider, []renaming, []agentlsp.Location, error) {
-	l, ix, pos, err := n.at(q)
+	_, ix, pos, err := n.at(q)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -495,71 +494,38 @@ func (n *Navigator) renamed(q Question, name string, dynamic bool) (provider, []
 	if len(r.Edits) == 0 {
 		return nil, nil, nil, errors.New("no symbol to rename")
 	}
-	sameText, err := l.sameText(ix, pos)
-	if err != nil {
-		return nil, nil, nil, err
-	}
-	type fileEdits struct {
-		file   string
-		path   string
-		before []byte
-		starts []int
-		edits  []agentlsp.Edit
-	}
-	var groups []fileEdits
+	var files []renaming
 	for i, j := 0, 0; i < len(r.Edits); i = j { // the edits come by file
 		for j = i; j < len(r.Edits) && r.Edits[j].File == r.Edits[i].File; j++ {
 		}
-		path := n.rel(ix, r.Edits[i].File)
+		file := r.Edits[i].File
+		path := n.rel(ix, file)
 		before, err := os.ReadFile(path)
 		if err != nil {
 			return nil, nil, nil, err
 		}
-		groups = append(groups, fileEdits{
-			file:   r.Edits[i].File,
-			path:   path,
-			before: before,
-			starts: lineStarts(before),
-			edits:  r.Edits[i:j],
-		})
-	}
-	anchor := groups[0]
-	cleanPos := filepath.Clean(pos.File)
-	for _, g := range groups {
-		if filepath.Clean(g.file) == cleanPos {
-			anchor = g
-			break
+		wantSum, ok := r.Sums[file]
+		if !ok || sha256.Sum256(before) != wantSum {
+			return nil, nil, nil, fmt.Errorf("%s: the file changed after it was read", path)
 		}
-	}
-	e0 := anchor.edits[0]
-	start, end, ok := editSpan(anchor.before, anchor.starts, e0)
-	var old string
-	if ok {
-		old = string(anchor.before[start:end])
-	}
-	if !ok || !l.word.isWord(old) {
-		return nil, nil, nil, fmt.Errorf("%s:%d:%d: %q is not there; the file changed after it was read", anchor.path, e0.Line, e0.Column, old)
-	}
-	files := make([]renaming, 0, len(groups))
-	for _, g := range groups {
-		after, err := apply(g.path, g.before, g.starts, g.edits, old, l.word, sameText)
+		after, err := apply(path, before, lineStarts(before), r.Edits[i:j])
 		if err != nil {
 			return nil, nil, nil, err
 		}
-		files = append(files, renaming{g.file, g.path, g.before, after})
+		files = append(files, renaming{file, path, before, after})
 	}
 	return ix, files, r.Dynamic, nil
 }
 
-// apply is raw, the content of the file at path, with edits, in order, each of which must replace a whole word
-// matching old by sameText on one line. Edits address bytes, so the BOM and line endings of the file stay as they are.
-func apply(path string, raw []byte, starts []int, edits []agentlsp.Edit, old string, w wordRule, sameText func(a, b string) bool) ([]byte, error) {
+// apply is raw, the content of the file at path, with edits, in order, each within one line.
+// Edits address bytes, so the BOM and line endings of the file stay as they are.
+func apply(path string, raw []byte, starts []int, edits []agentlsp.Edit) ([]byte, error) {
 	var out []byte
 	at := 0
 	for _, e := range edits {
 		start, end, ok := editSpan(raw, starts, e)
-		if !ok || start < at || !w.whole(raw, start, end) || !sameText(string(raw[start:end]), old) {
-			return nil, fmt.Errorf("%s:%d:%d: %q is not there; the file changed after it was read", path, e.Line, e.Column, old)
+		if !ok || start < at {
+			return nil, fmt.Errorf("%s: the file changed after it was read", path)
 		}
 		out = append(append(out, raw[at:start]...), e.NewText...)
 		at = end
@@ -625,30 +591,6 @@ func phpCaseInsensitive(k agentlsp.Kind) bool {
 		return true
 	}
 	return false
-}
-
-// phpSameText picks the comparison for Rename edits in PHP from the kind of the symbol resolved at pos:
-// class-likes, functions and methods are ASCII case-insensitive; properties, constants and enum cases are byte-exact.
-func phpSameText(ix provider, pos agentlsp.Position) (func(a, b string) bool, error) {
-	decls, err := ix.Definition(pos)
-	if err != nil {
-		return nil, err
-	}
-	for _, d := range decls {
-		syms, err := ix.Outline(d.File)
-		if err != nil {
-			return nil, err
-		}
-		for _, s := range syms {
-			if s.Location == d.Location {
-				if phpCaseInsensitive(s.Kind) {
-					return phpFoldEqual, nil
-				}
-				return exactText, nil
-			}
-		}
-	}
-	return exactText, nil
 }
 
 // symbol is a Symbol together with the provider that answered it.
@@ -1237,22 +1179,6 @@ func (w wordRule) last(expr string) []int {
 		found = []int{start, i}
 	}
 	return found
-}
-
-// isWord reports whether s is a single identifier under w.
-func (w wordRule) isWord(s string) bool {
-	r, n := utf8.DecodeRuneInString(s)
-	if n == 0 || !w.start(r) {
-		return false
-	}
-	for i := n; i < len(s); {
-		r, n := utf8.DecodeRuneInString(s[i:])
-		if !w.cont(r) {
-			return false
-		}
-		i += n
-	}
-	return true
 }
 
 // whole reports whether text[start:end] is not a part of a longer word under w.
