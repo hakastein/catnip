@@ -243,11 +243,10 @@ flags:
 
 exit: 0 written, checks passed; 1 nothing written: the line changed, the expression is not on
   it, no symbol, a file changed after it was read, the new name is invalid, reserved or
-  conflicts, the symbol is declared outside
-  the project, declared or used in Composer dependencies (config.vendor-dir and directories
-  with composer/installed.json; another directory named vendor without composer/installed.json
-  is project code) or stubs, the old name stands in a file no platform builds, a package, a magic
-  method, a namespace;
+  conflicts, the symbol is declared outside the project, declared or used in Composer
+  dependencies (config.vendor-dir and directories with composer/installed.json; another
+  directory named vendor without composer/installed.json is project code) or stubs, the old
+  name stands in a file no platform builds, a package, a magic method, a namespace;
   2 bad arguments or config; 3 written, but a write, fixer or check failed: stderr ends with
   the files written
 `

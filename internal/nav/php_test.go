@@ -1137,7 +1137,7 @@ final class Desk
 	}
 }
 
-func TestPHPRenameNonASCIIFoldRefused(t *testing.T) {
+func TestPHPRenameSameSizeAndMtimeChangeRefused(t *testing.T) {
 	dialPHP := "<?php\n\nclass Dial\n{\n    public function s\u017f(): void {}\n\n    public function run(): void\n    {\n        $this->s\u017f();\n    }\n}\n"
 	dir := newFixture(t, map[string]string{
 		"composer.json": "{}\n",
