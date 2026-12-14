@@ -9,15 +9,12 @@ Use `catnip` for every file read and edit, including bulk changes, scratch files
 and `rename` for Go and PHP symbols. `catnip help` lists every command form; `catnip <command> --help` lists all flags
 and exit codes of one command.
 
-Write files only with `catnip edit`, `catnip write` and `catnip rename`, driven from Bash: they check line hashes, write
-all edits or none and run the configured fixers and checks. Python, built-in file tools, `sed -i`, `perl -i` and
-redirects skip all of that, and so does a script written with `catnip write` that writes files itself.
-
-## One Bash command per turn
-
-catnip is a CLI: one Bash command carries every call you already know you need. Put several targets in one `show` and
-several names in one `def` or `ref`; join separate commands with `;`, or with `&&` when the next one only makes sense
-after the previous one succeeded. Wait for output only when the next call depends on it.
+catnip is a CLI: run it from Bash with every call you already know you need in one command. Put several targets in one
+`show` and several names in one `def` or `ref`; join separate commands with `;`, or with `&&` when the next one only
+makes sense after the previous one succeeded. Write files only with `catnip edit`, `catnip write` and `catnip rename`:
+they check line hashes, write all edits or none and run the configured fixers and checks. Python, built-in file tools,
+`sed -i`, `perl -i` and redirects skip all of that, and so does a script written with `catnip write` that writes files
+itself.
 
 ```bash
 catnip show --outline internal/cart/cart.go src/Cart.php; catnip ref Store.Write Cart::add
