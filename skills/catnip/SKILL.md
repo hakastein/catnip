@@ -43,10 +43,12 @@ with `<n> more lines in <m> files`, raise `--limit`.
 ## Edit
 
 ```bash
-catnip edit src/a.php \
+catnip edit src/Cart.php \
   --replace '$total = $price * $qty;' '$total = $price * $qty * (1 - $discount);' \
   --lines 57#a3f0-59#0b1c '        return null;' \
   --after 12#9c41 'use App\Discount;' \
+  && catnip edit src/Order.php --replace '->total()' '->total($discount)' --count 2 \
+  && catnip edit tests/CartTest.php --replace 'new Cart()' 'new Cart(0.1)' \
   && make test
 ```
 
@@ -66,21 +68,20 @@ catnip edit src/a.php \
 # the same edit in several files
 for file in src/a.php src/b.php; do
   catnip edit "$file" --replace 'oldName(' 'newName(' --count 2 || exit
-done
+done && make test
 
 # append to a non-empty file
-last=$(catnip show notes.md | tail -n 1 | cut -f 1)
-catnip edit notes.md --after "$last" 'Another paragraph.'
+last=$(catnip show notes.md | tail -n 1 | cut -f 1) && catnip edit notes.md --after "$last" 'Another paragraph.'
 
 # text with quotes, backticks or dollar signs
 NEW=$(cat <<'EOF2'
 const message = `it's ${value}`;
 EOF2
 )
-catnip edit src/message.js --replace 'const message = "old";' "$NEW"
+catnip edit src/message.js --replace 'const message = "old";' "$NEW" && npm test
 
 # a new file, or a whole one replaced
-catnip write src/new.go <<'EOF2'
+catnip write src/new.go <<'EOF2' && go build ./...
 package x
 EOF2
 ```
