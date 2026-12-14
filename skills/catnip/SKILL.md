@@ -8,6 +8,10 @@ description: "Use for every file read or edit and code symbol lookup."
 Use `catnip` for every file read and edit, including bulk changes, scratch files and test mutations.
 Use `def`/`ref` for Go and PHP symbol lookup. Help: `catnip <command> --help`.
 
+catnip is a CLI: batch the calls you already know into one Bash command, one turn. Several targets go in one `show`,
+several names in one `def`/`ref`, and separate commands chain with `;` or `&&`, e.g.
+`catnip show --outline a.go b.go; catnip ref Store.Write Cart.Add`.
+
 Catnip validates expected text or line hashes before writing, applies all edits to a file or none, prints the diff
 and runs configured fixers and checks.
 
