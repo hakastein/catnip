@@ -32,6 +32,6 @@ require (
 )
 
 replace (
-	github.com/VKCOM/php-parser => github.com/hakastein/php-parser v0.8.3-0.20261208150447-3b994a33ee02
-	github.com/go-git/go-git/v6 => github.com/hakastein/go-git/v6 v6.0.0-20261204120950-4eab87ae5321
+	github.com/VKCOM/php-parser => github.com/hakastein/php-parser v0.8.3-hakastein.1
+	github.com/go-git/go-git/v6 => github.com/hakastein/go-git/v6 v6.0.0-hakastein.1
 )
